@@ -2,13 +2,14 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
+import Link from "next/link";
 import {
   Area, AreaChart, Line, LineChart,
   ResponsiveContainer, Tooltip, XAxis, YAxis, CartesianGrid, Legend,
   ReferenceLine,
 } from "recharts";
 import { Card } from "@/components/ui/card";
-import { Pencil, X, Maximize2, Minimize2, Download, Info, Database, Save, Plus, RotateCcw, Trash2, Check, SlidersHorizontal } from "lucide-react";
+import { Pencil, X, Maximize2, Minimize2, Download, Info, Database, Save, Plus, RotateCcw, Trash2, Check, SlidersHorizontal, LogIn, Sparkles, EyeOff, Star, ShieldCheck } from "lucide-react";
 import { usePortfolioContext } from "@/context/portfolio-context";
 import {
   emptySimulatorSettings,
@@ -1199,8 +1200,10 @@ const EMPTY_CUSTOM_RETURNS: Record<ScenarioId, Partial<WeightMap>> = {
 };
 
 export function SimulatorPage() {
-  const { data, setData, user, syncStatus } = usePortfolioContext();
+  const { data, setData, user, syncStatus, privacyMode } = usePortfolioContext();
   const isLoggedIn = Boolean(user);
+  const displayCurrency = (value: number) => (privacyMode ? "Rp ****" : fmtCurrency(value));
+  const displayAxisJuta = (value: number) => (privacyMode ? "Rp ****" : `Rp ${fmtJuta(value)}`);
   const savedSimulator = useMemo(
     () => data.settings?.simulator ?? emptySimulatorSettings(),
     [data.settings?.simulator],
@@ -1234,11 +1237,13 @@ export function SimulatorPage() {
   const [activePreset, setActivePreset] = useState<string>("aegis_a");
   const [editingPresetId, setEditingPresetId] = useState<string>("aegis_a");
   const [selectedSnapshotId, setSelectedSnapshotId] = useState<string>("");
-  const [snapshotStatus, setSnapshotStatus] = useState<string>("");
+  const [pulledSnapshotInfo, setPulledSnapshotInfo] = useState<{ date: string; initMillions: number; hasMappedWeights: boolean } | null>(null);
   const [isCreatingPreset, setIsCreatingPreset] = useState(false);
   const [newPresetName, setNewPresetName] = useState("");
   const [presetSaveNotice, setPresetSaveNotice] = useState("");
   const [scenarioSaveNotice, setScenarioSaveNotice] = useState("");
+  const [capitalSaveNotice, setCapitalSaveNotice] = useState("");
+  const [fireSaveNotice, setFireSaveNotice] = useState("");
 
   const [scenario, setScenario] = useState<ScenarioId>("normal");
   const [btcScenario, setBtcScenario] = useState<BtcScenarioId>("base");
@@ -1267,12 +1272,11 @@ export function SimulatorPage() {
   const [isReturnsModalOpen, setIsReturnsModalOpen] = useState(false);
   const [selectedScenarioForEdit, setSelectedScenarioForEdit] = useState<ScenarioId>("normal");
 
-  const hydratedSignatureRef = useRef<string>("");
+  const lastHydratedSimRef = useRef<string>("");
   useEffect(() => {
-    const isStillLoading = syncStatus.toLowerCase().startsWith("loading");
-    const signature = `${user?.uid ?? "anon"}:${isStillLoading ? "loading" : "ready"}`;
-    if (isStillLoading || hydratedSignatureRef.current === signature) return;
-    hydratedSignatureRef.current = signature;
+    const simSignature = `${user?.uid ?? "anon"}:${JSON.stringify(savedSimulator)}`;
+    if (lastHydratedSimRef.current === simSignature) return;
+    lastHydratedSimRef.current = simSignature;
 
     const nextInflation: Record<ScenarioId, number> = { ...DEFAULT_SCENARIO_INFLATION };
     (Object.keys(DEFAULT_SCENARIO_INFLATION) as ScenarioId[]).forEach((sid) => {
@@ -1300,11 +1304,22 @@ export function SimulatorPage() {
     });
     setCustomReturns(nextReturns);
 
+    if (savedSimulator.capital) {
+      setInit(savedSimulator.capital.init);
+      setMonthly(savedSimulator.capital.monthly);
+      setStepUp(savedSimulator.capital.stepUp);
+    }
+
+    if (savedSimulator.fire) {
+      setFireTarget(savedSimulator.fire.fireTarget);
+      setWithdrawalRate(savedSimulator.fire.withdrawalRate);
+    }
+
     const activeOrDefault = allPresets.find((p) => p.id === editingPresetId) ?? allPresets[0];
     if (activeOrDefault && activePreset) {
       setWeights({ ...emptyWeights(), ...activeOrDefault.weights } as WeightMap);
     }
-  }, [user?.uid, syncStatus, savedSimulator, allPresets, editingPresetId, activePreset]);
+  }, [user?.uid, savedSimulator, allPresets, editingPresetId, activePreset]);
 
   useEffect(() => {
     if (sortedSnapshots.length === 0) {
@@ -1364,6 +1379,95 @@ export function SimulatorPage() {
     );
   };
 
+  const isCapitalDirty = useMemo(() => {
+    const savedCap = savedSimulator.capital ?? { init: 1000, monthly: 7, stepUp: 5 };
+    return (
+      Math.abs(init - savedCap.init) > 0.001 ||
+      Math.abs(monthly - savedCap.monthly) > 0.001 ||
+      Math.abs(stepUp - savedCap.stepUp) > 0.001
+    );
+  }, [init, monthly, stepUp, savedSimulator.capital]);
+
+  const isFireDirty = useMemo(() => {
+    const savedFire = savedSimulator.fire ?? { fireTarget: 20, withdrawalRate: 4 };
+    return (
+      Math.abs(fireTarget - savedFire.fireTarget) > 0.001 ||
+      Math.abs(withdrawalRate - savedFire.withdrawalRate) > 0.001
+    );
+  }, [fireTarget, withdrawalRate, savedSimulator.fire]);
+
+  const handleSaveCapital = () => {
+    if (!isLoggedIn) return;
+    setData((prev) => {
+      const currentSim = prev.settings?.simulator ?? emptySimulatorSettings();
+      return {
+        ...prev,
+        settings: {
+          ...prev.settings,
+          simulator: {
+            ...currentSim,
+            capital: {
+              init: Math.max(0, Number(init) || 0),
+              monthly: Math.max(0, Number(monthly) || 0),
+              stepUp: Math.max(0, Number(stepUp) || 0),
+            },
+          },
+        },
+      };
+    });
+    setCapitalSaveNotice("Modal & tabungan tersimpan.");
+  };
+
+  const isFireCustomized = useMemo(() => {
+    const saved = savedSimulator.fire;
+    const hasSavedOverride = Boolean(
+      saved && (Math.abs(saved.fireTarget - 20) > 0.001 || Math.abs(saved.withdrawalRate - 4) > 0.001),
+    );
+    const hasLocalOverride = Math.abs(fireTarget - 20) > 0.001 || Math.abs(withdrawalRate - 4) > 0.001;
+    return hasSavedOverride || hasLocalOverride;
+  }, [savedSimulator.fire, fireTarget, withdrawalRate]);
+
+  const handleSaveFire = () => {
+    if (!isLoggedIn) return;
+    setData((prev) => {
+      const currentSim = prev.settings?.simulator ?? emptySimulatorSettings();
+      return {
+        ...prev,
+        settings: {
+          ...prev.settings,
+          simulator: {
+            ...currentSim,
+            fire: {
+              fireTarget: Math.max(0, Number(fireTarget) || 0),
+              withdrawalRate: Math.max(0.1, Number(withdrawalRate) || 4),
+            },
+          },
+        },
+      };
+    });
+    setFireSaveNotice("Pengaturan FIRE tersimpan.");
+  };
+
+  const handleResetFire = () => {
+    setFireTarget(20);
+    setWithdrawalRate(4);
+    if (isLoggedIn) {
+      setData((prev) => {
+        const currentSim = prev.settings?.simulator ?? emptySimulatorSettings();
+        const nextSim = { ...currentSim };
+        delete nextSim.fire;
+        return {
+          ...prev,
+          settings: {
+            ...prev.settings,
+            simulator: nextSim,
+          },
+        };
+      });
+    }
+    setFireSaveNotice("Pengaturan FIRE dikembalikan ke default.");
+  };
+
   // Dynamic set weights
   const setW = (key: AssetKey, val: string) => {
     const n = Math.max(0, Math.min(100, Number(val) || 0));
@@ -1405,9 +1509,11 @@ export function SimulatorPage() {
       setWeights(nextWeights);
       setActivePreset("");
     }
-    setSnapshotStatus(
-      `Data snapshot ${snap.date} diterapkan (Modal Rp ${nextInit.toLocaleString("id-ID")} jt${hasMappedWeights ? " + alokasi aset" : ""}).`,
-    );
+    setPulledSnapshotInfo({
+      date: snap.date,
+      initMillions: nextInit,
+      hasMappedWeights,
+    });
   };
 
   const handleSavePresetEdits = () => {
@@ -1785,6 +1891,28 @@ export function SimulatorPage() {
     return { chart, metrics: mets, customMetrics: customMets };
   }, [allPresets, weights, scenario, crisisOnsetYear, activeCustomReturns, btcScenario]);
 
+  const recommendedPresets = useMemo(() => {
+    if (allPresets.length === 0) return null;
+    let bestReturn = allPresets[0];
+    let safest = allPresets[0];
+    for (const p of allPresets) {
+      const m = presetChartData.metrics[p.id];
+      const bestM = presetChartData.metrics[bestReturn.id];
+      const safeM = presetChartData.metrics[safest.id];
+      if (!m || !bestM || !safeM) continue;
+      if (Number(m.cagr) > Number(bestM.cagr)) bestReturn = p;
+      if (Number(m.maxDD) < Number(safeM.maxDD) || (Number(m.maxDD) === Number(safeM.maxDD) && Number(m.cagr) > Number(safeM.cagr))) {
+        safest = p;
+      }
+    }
+    return {
+      bestReturn,
+      bestReturnMetrics: presetChartData.metrics[bestReturn.id],
+      safest,
+      safestMetrics: presetChartData.metrics[safest.id],
+    };
+  }, [allPresets, presetChartData.metrics]);
+
   // FIRE absolute chart data in Rupiah or Multiplier
   const projectionChartData = useMemo(() => {
     const base = init > 0 ? init : 1;
@@ -1855,10 +1983,10 @@ export function SimulatorPage() {
           <div className="grid gap-6 xl:grid-cols-[1.05fr_1fr]">
             {/* ══ LEFT COLUMN (INPUTS) ══ */}
             <div className="space-y-4">
-              {/* 0. Tarik Data Snapshot (Hanya jika login) */}
-              {isLoggedIn && (
+              {/* 0. Tarik Data Snapshot (jika login) / Tawaran Login (jika belum login) */}
+              {isLoggedIn ? (
                 <Panel
-                  title="Tarik Data Snapshot"
+                  title="1. Tarik Data Snapshot"
                   subtitle="Isi modal awal & alokasi aset otomatis dari snapshot portofolio Anda"
                 >
                   {sortedSnapshots.length > 0 ? (
@@ -1868,13 +1996,13 @@ export function SimulatorPage() {
                           value={selectedSnapshotId}
                           onChange={(e) => {
                             setSelectedSnapshotId(e.target.value);
-                            setSnapshotStatus("");
+                            setPulledSnapshotInfo(null);
                           }}
                           className="w-full rounded-lg border border-white/10 bg-[#0a0c11] px-3 py-2 text-xs text-white outline-none focus:border-amber-400"
                         >
                           {sortedSnapshots.map((snap) => (
                             <option key={snap.id} value={snap.id}>
-                              {snap.date} — {fmtCurrency(snap.totalValue / 1_000_000)}
+                              {snap.date} — {displayCurrency(snap.totalValue / 1_000_000)}
                               {snap.notes ? ` (${snap.notes})` : ""}
                             </option>
                           ))}
@@ -1888,10 +2016,13 @@ export function SimulatorPage() {
                           Tarik Data
                         </button>
                       </div>
-                      {snapshotStatus && (
+                      {pulledSnapshotInfo && (
                         <p className="flex items-center gap-1.5 text-[11px] text-emerald-300">
                           <Check className="h-3.5 w-3.5 shrink-0" />
-                          <span>{snapshotStatus}</span>
+                          <span>
+                            Data snapshot {pulledSnapshotInfo.date} diterapkan (Modal {displayCurrency(pulledSnapshotInfo.initMillions)}
+                            {pulledSnapshotInfo.hasMappedWeights ? " + alokasi aset" : ""}).
+                          </span>
                         </p>
                       )}
                     </div>
@@ -1901,48 +2032,82 @@ export function SimulatorPage() {
                     </p>
                   )}
                 </Panel>
+              ) : (
+                <div className="rounded-xl border border-amber-400/25 bg-gradient-to-br from-amber-500/10 via-amber-500/5 to-transparent p-4 shadow-lg">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="space-y-1">
+                      <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-200">
+                        <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                        <span>Simulasikan dengan Portofolio Live Anda</span>
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-zinc-400">
+                        Login untuk menarik saldo &amp; alokasi aset langsung dari snapshot Anda, serta menyimpan preset dan skenario kustom.
+                      </p>
+                    </div>
+                    <Link
+                      href="/"
+                      className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 shadow-[0_0_15px_rgba(245,158,11,0.25)] transition hover:bg-amber-400"
+                    >
+                      <LogIn className="h-3.5 w-3.5" />
+                      Masuk ke Aegis
+                    </Link>
+                  </div>
+                </div>
               )}
 
               {/* 1. Modal & tabungan */}
-              <Panel title="Modal & tabungan">
+              <Panel
+                title={isLoggedIn ? "2. Modal & Tabungan" : "1. Modal & Tabungan"}
+                headerAction={
+                  isLoggedIn && isCapitalDirty ? (
+                    <button
+                      type="button"
+                      onClick={handleSaveCapital}
+                      className="inline-flex items-center gap-1 rounded-md bg-emerald-500/20 border border-emerald-400/30 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/30 transition cursor-pointer"
+                    >
+                      <Save className="h-3 w-3" />
+                      Simpan
+                    </button>
+                  ) : undefined
+                }
+              >
                 <div className="grid gap-4">
-                  <MillionInput label="Modal awal" value={init} onChange={setInit} suffix="jt" />
-                  <MillionInput label="Tabungan / bulan" value={monthly} onChange={setMonthly} suffix="jt" />
+                  <MillionInput
+                    label="Modal awal"
+                    value={init}
+                    onChange={(v) => { setInit(v); setCapitalSaveNotice(""); }}
+                    suffix="jt"
+                    masked={privacyMode}
+                  />
+                  <MillionInput
+                    label="Tabungan / bulan"
+                    value={monthly}
+                    onChange={(v) => { setMonthly(v); setCapitalSaveNotice(""); }}
+                    suffix="jt"
+                    masked={privacyMode}
+                  />
                   <NumberInput
                     label="Kenaikan Tabungan / Tahun (Step-Up DCA)"
                     badge="salary growth"
                     value={stepUp}
-                    onChange={setStepUp}
+                    onChange={(v) => { setStepUp(v); setCapitalSaveNotice(""); }}
                     suffix="%"
                     step="0.5"
                     description="Persentase kenaikan tabungan bulanan setiap tahun (salary growth)"
                   />
+                  {capitalSaveNotice && (
+                    <p className="flex items-center gap-1.5 text-[11px] text-emerald-300">
+                      <Check className="h-3.5 w-3.5 shrink-0" />
+                      <span>{capitalSaveNotice}</span>
+                    </p>
+                  )}
                 </div>
               </Panel>
 
-              {/* 2. Asumsi simulasi */}
-              <Panel title="Asumsi simulasi">
-                <div className="flex items-center justify-between gap-2 p-3 rounded-lg border border-white/10 bg-white/5">
-                  <div className="flex flex-col">
-                    <span className="text-xs text-zinc-400 font-semibold">Inflasi</span>
-                    <span className="text-sm font-bold text-white mt-0.5">{inflation.toFixed(1)}%/thn <span className="text-[10px] text-zinc-400 font-normal">(avg 20thn: {activeInflationRates[0]}% → {activeInflationRates[19]}%)</span></span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedScenarioForEdit(scenario);
-                      setIsReturnsModalOpen(true);
-                    }}
-                    className="text-xs text-amber-400 hover:text-amber-300 font-semibold cursor-pointer"
-                  >
-                    Edit ↗
-                  </button>
-                </div>
-              </Panel>
-
-              {/* 3. Skenario Ekonomi */}
+              {/* 2. Skenario Ekonomi */}
               <Panel
-                title="Skenario Ekonomi"
+                title={isLoggedIn ? "3. Skenario Ekonomi" : "2. Skenario Ekonomi"}
+                subtitle="Pilih kondisi makro untuk memproyeksikan return tahunan"
                 headerAction={
                   isLoggedIn && isScenarioDirty(scenario) ? (
                     <button
@@ -2048,6 +2213,87 @@ export function SimulatorPage() {
                       </p>
                     </div>
                   )}
+
+                  {/* Integrated Inflation & Return Assumption Bar */}
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2.5">
+                    <div className="flex flex-col">
+                      <span className="text-[11px] font-medium text-zinc-400">Asumsi Inflasi ({sc.shortLabel})</span>
+                      <span className="text-xs font-bold text-white mt-0.5">
+                        {inflation.toFixed(1)}%/thn{" "}
+                        <span className="text-[10px] text-zinc-500 font-normal">
+                          (Thn 1: {activeInflationRates[0]}% → Thn 20: {activeInflationRates[19]}%)
+                        </span>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedScenarioForEdit(scenario);
+                        setIsReturnsModalOpen(true);
+                      }}
+                      className="shrink-0 rounded-md border border-amber-400/25 bg-amber-400/10 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-400/20 transition cursor-pointer"
+                    >
+                      Edit Return &amp; Inflasi ↗
+                    </button>
+                  </div>
+
+                  {/* Best Preset Hint for Selected Scenario */}
+                  {recommendedPresets && (
+                    <div className="rounded-xl border border-emerald-400/20 bg-emerald-500/5 p-3 space-y-2">
+                      <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
+                        <Star className="h-3.5 w-3.5 text-amber-400 fill-amber-400 shrink-0" />
+                        <span>Rekomendasi Preset untuk Skenario {sc.label}</span>
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 rounded-lg bg-black/30 px-2.5 py-1.5">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                              <span className="h-2 w-2 rounded-sm shrink-0" style={{ background: recommendedPresets.bestReturn.color }} />
+                              <span className="truncate">{recommendedPresets.bestReturn.label.split(" - ")[0].trim()}</span>
+                              <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-medium text-emerald-300">
+                                Return Tertinggi
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-zinc-400 mt-0.5">
+                              CAGR {recommendedPresets.bestReturnMetrics?.cagr}% · Max DD -{recommendedPresets.bestReturnMetrics?.maxDD}%
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => applyPreset(recommendedPresets.bestReturn)}
+                            className="shrink-0 rounded-md bg-emerald-500/20 border border-emerald-400/30 px-2.5 py-1 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/30 transition cursor-pointer"
+                          >
+                            {editingPresetId === recommendedPresets.bestReturn.id ? "Aktif ✓" : "Terapkan"}
+                          </button>
+                        </div>
+
+                        {recommendedPresets.safest.id !== recommendedPresets.bestReturn.id && (
+                          <div className="flex items-center justify-between gap-2 rounded-lg bg-black/30 px-2.5 py-1.5">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                                <span className="h-2 w-2 rounded-sm shrink-0" style={{ background: recommendedPresets.safest.color }} />
+                                <span className="truncate">{recommendedPresets.safest.label.split(" - ")[0].trim()}</span>
+                                <span className="inline-flex items-center gap-0.5 rounded bg-sky-500/20 px-1.5 py-0.5 text-[9px] font-medium text-sky-300">
+                                  <ShieldCheck className="h-2.5 w-2.5" />
+                                  Paling Stabil
+                                </span>
+                              </div>
+                              <p className="text-[10px] text-zinc-400 mt-0.5">
+                                Max DD -{recommendedPresets.safestMetrics?.maxDD}% · CAGR {recommendedPresets.safestMetrics?.cagr}%
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => applyPreset(recommendedPresets.safest)}
+                              className="shrink-0 rounded-md bg-sky-500/20 border border-sky-400/30 px-2.5 py-1 text-[10px] font-semibold text-sky-200 hover:bg-sky-500/30 transition cursor-pointer"
+                            >
+                              {editingPresetId === recommendedPresets.safest.id ? "Aktif ✓" : "Terapkan"}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </Panel>
 
@@ -2086,8 +2332,8 @@ export function SimulatorPage() {
 
               {/* 4. Preset Portofolio */}
               <Panel
-                title="Preset Portofolio"
-                subtitle="Pilih preset lalu sesuaikan komposisi aset secara langsung"
+                title={isLoggedIn ? "4. Preset & Komposisi Portofolio" : "3. Preset & Komposisi Portofolio"}
+                subtitle="Pilih preset lalu sesuaikan bobot aset secara langsung"
                 headerAction={
                   <button
                     type="button"
@@ -2103,6 +2349,8 @@ export function SimulatorPage() {
                   <div className="grid gap-2 sm:grid-cols-2">
                     {allPresets.map((p) => {
                       const isSelected = editingPresetId === p.id;
+                      const isBestReturn = recommendedPresets?.bestReturn.id === p.id;
+                      const isSafest = recommendedPresets?.safest.id === p.id && !isBestReturn;
                       return (
                         <button
                           key={p.id}
@@ -2110,13 +2358,25 @@ export function SimulatorPage() {
                           onClick={() => applyPreset(p)}
                           className={`rounded-lg border p-2.5 text-left text-xs transition-all relative group ${isSelected
                             ? "border-amber-400/60 bg-amber-400/10 text-white"
+                            : isBestReturn
+                            ? "border-emerald-400/35 bg-emerald-500/[0.06] text-zinc-200 hover:border-emerald-400/60"
                             : "border-white/10 bg-white/5 text-zinc-400 hover:border-amber-400/40 hover:bg-white/[0.04]"
                             }`}
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 min-w-0">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <div className="flex items-center gap-1.5 min-w-0">
                               <span className="h-2 w-2 flex-shrink-0 rounded-sm" style={{ background: p.color }} />
                               <span className="font-semibold text-white truncate">{p.label.split(" - ")[0].trim()}</span>
+                              {isBestReturn && (
+                                <span className="shrink-0 rounded bg-emerald-500/20 px-1 text-[8px] font-semibold text-emerald-300" title={`Terbaik di skenario ${sc.shortLabel}`}>
+                                  ⭐ Terbaik
+                                </span>
+                              )}
+                              {isSafest && (
+                                <span className="shrink-0 rounded bg-sky-500/20 px-1 text-[8px] font-semibold text-sky-300" title={`Drawdown terendah di skenario ${sc.shortLabel}`}>
+                                  🛡️ Stabil
+                                </span>
+                              )}
                               {p.isCustom && (
                                 <span className="shrink-0 rounded bg-sky-500/20 px-1 text-[8px] font-medium text-sky-300">Kustom</span>
                               )}
@@ -2137,16 +2397,21 @@ export function SimulatorPage() {
                               </span>
                             )}
                           </div>
-                          <p className="mt-0.5 pl-4 text-[10px] text-zinc-500 leading-normal line-clamp-1">{p.desc}</p>
+                          <p className="mt-0.5 pl-3.5 text-[10px] text-zinc-500 leading-normal line-clamp-1">{p.desc}</p>
                         </button>
                       );
                     })}
                   </div>
 
-                  {/* Simplified Inline Asset Composition Editor */}
+                  {/* Simplified Inline Asset Composition Editor + Integrated Allocation Bar */}
                   <div className="rounded-xl border border-white/10 bg-[#0a0c11]/80 p-3.5 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-white">Komposisi Aset Aktif</span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold text-white">Komposisi Aset Aktif</span>
+                        <span className="rounded-full bg-amber-400/10 px-2 py-0.5 text-[10px] font-medium text-amber-200">
+                          CAGR {effectiveCagr.toFixed(2)}%/thn
+                        </span>
+                      </div>
                       <div className="flex items-center gap-2">
                         <span
                           className="rounded-full px-2.5 py-0.5 text-[11px] font-mono font-bold"
@@ -2167,6 +2432,18 @@ export function SimulatorPage() {
                           </button>
                         )}
                       </div>
+                    </div>
+
+                    {/* Visual Allocation Bar */}
+                    <div className="flex h-2.5 overflow-hidden rounded-full bg-white/5">
+                      {ASSETS.filter((a) => (weights[a.key] || 0) > 0).map((asset) => (
+                        <div
+                          key={asset.key}
+                          className="h-full transition-all"
+                          style={{ width: `${total === 0 ? 0 : ((weights[asset.key] || 0) / (total || 1)) * 100}%`, background: asset.color }}
+                          title={`${asset.label}: ${weights[asset.key]}%`}
+                        />
+                      ))}
                     </div>
 
                     <div className="space-y-2">
@@ -2323,40 +2600,6 @@ export function SimulatorPage() {
                   </div>
                 </div>
               </Panel>
-
-
-
-              {/* 7. Distribusi alokasi */}
-              <Panel title="Distribusi alokasi">
-                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                  <p className="inline-flex rounded-full bg-amber-400/10 px-3 py-1.5 text-xs font-medium text-amber-200">
-                    CAGR Portofolio ({sc.label}): {effectiveCagr.toFixed(2)}%/thn
-                  </p>
-                  <p className={`text-xs font-medium ${isValid ? "hidden" : "text-rose-300"}`}>
-                    Total alokasi tidak 100% - mohon sesuaikan
-                  </p>
-                </div>
-                <div className="mt-4 rounded-lg border border-white/10 bg-[#0a0c11] p-3">
-                  <div className="flex h-3 overflow-hidden rounded-full bg-white/5">
-                    {ASSETS.filter((a) => (weights[a.key] || 0) > 0).map((asset) => (
-                      <div
-                        key={asset.key}
-                        className="h-full transition-all"
-                        style={{ width: `${total === 0 ? 0 : ((weights[asset.key] || 0) / (total || 1)) * 100}%`, background: asset.color }}
-                        title={`${asset.label}: ${weights[asset.key]}%`}
-                      />
-                    ))}
-                  </div>
-                </div>
-                <div className="mt-4 grid gap-2 sm:grid-cols-2">
-                  {ASSETS.filter((a) => (weights[a.key] || 0) > 0).map((asset) => (
-                    <div key={asset.key} className="flex items-center gap-2 text-xs text-zinc-400">
-                      <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: asset.color }} />
-                      {asset.label} {(weights[asset.key] || 0).toFixed(0)}%
-                    </div>
-                  ))}
-                </div>
-              </Panel>
             </div>
 
             {/* ══ RIGHT COLUMN (PROJECTIONS & CHARTS) ══ */}
@@ -2374,10 +2617,10 @@ export function SimulatorPage() {
                       }`}
                   >
                     <p className="text-xs uppercase tracking-[0.25em] text-zinc-500">{year} tahun</p>
-                    <p className="mt-3 text-lg font-semibold text-white">{fmtCurrency(portfolioAt(year))}</p>
+                    <p className="mt-3 text-lg font-semibold text-white">{displayCurrency(portfolioAt(year))}</p>
                     <p className="mt-0.5 text-[10px] uppercase tracking-wide text-zinc-600">nominal</p>
                     <div className="mt-2 border-t border-white/5 pt-2">
-                      <p className="text-sm font-medium text-sky-300/80">{fmtCurrency(realValue(portfolioAt(year), scenario, crisisOnsetYear, year, customInflation))}</p>
+                      <p className="text-sm font-medium text-sky-300/80">{displayCurrency(realValue(portfolioAt(year), scenario, crisisOnsetYear, year, customInflation))}</p>
                       <p className="mt-0.5 text-[10px] text-zinc-600">nilai riil ({inflation}% inf)</p>
                     </div>
                   </button>
@@ -2389,13 +2632,13 @@ export function SimulatorPage() {
                 <GrowthCard
                   tone="emerald"
                   title={selectedHorizon === null ? "Estimasi kenaikan 1 bulan" : `Rata-rata kenaikan / bulan (${selectedYears} tahun)`}
-                  value={`+${fmtCurrency(monthGrowth)}`}
+                  value={privacyMode ? "Rp ****" : `+${fmtCurrency(monthGrowth)}`}
                   detail={selectedHorizon === null ? `${(currentValue > 0 ? (monthGrowth / currentValue) * 100 : 0).toFixed(2)}% dari nilai saat ini` : `Rata-rata menuju proyeksi ${selectedYears} tahun`}
                 />
                 <GrowthCard
                   tone="sky"
                   title={selectedHorizon === null ? "Estimasi kenaikan 1 tahun" : `Rata-rata kenaikan / tahun (${selectedYears} tahun)`}
-                  value={`+${fmtCurrency(yearGrowth)}`}
+                  value={privacyMode ? "Rp ****" : `+${fmtCurrency(yearGrowth)}`}
                   detail={selectedHorizon === null ? `${(currentValue > 0 ? (yearGrowth / currentValue) * 100 : 0).toFixed(2)}% dari nilai saat ini` : `${(currentValue > 0 ? (yearGrowth / currentValue) * 100 : 0).toFixed(2)}% rata-rata terhadap nilai saat ini`}
                 />
               </div>
@@ -2470,7 +2713,7 @@ export function SimulatorPage() {
                       <LineChart data={projectionChartData} margin={{ top: 5, right: 12, bottom: 16, left: 0 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#1A2942" />
                         <XAxis dataKey="year" stroke="#556678" tick={{ fill: "#a1a1aa", fontSize: 11 }} />
-                        <YAxis stroke="#556678" tick={{ fill: "#a1a1aa", fontSize: 11 }} width={unitMode === "nominal" ? 76 : 50} tickFormatter={(v) => unitMode === "nominal" ? `Rp ${fmtJuta(Number(v))}` : `${Number(v).toFixed(1)}×`} />
+                        <YAxis stroke="#556678" tick={{ fill: "#a1a1aa", fontSize: 11 }} width={unitMode === "nominal" ? 76 : 50} tickFormatter={(v) => unitMode === "nominal" ? displayAxisJuta(Number(v)) : `${Number(v).toFixed(1)}×`} />
                         <Tooltip content={(props: any) => {
                           if (!props.active || !props.payload?.length) return null;
                           const sorted = [...props.payload].sort((a: any, b: any) => (b.value ?? 0) - (a.value ?? 0));
@@ -2483,7 +2726,7 @@ export function SimulatorPage() {
                                 {sorted.map((p: any, i: number) => {
                                   const color = p.color || p.stroke || "#F59E0B";
                                   const formattedVal = unitMode === "nominal"
-                                    ? fmtCurrency(Number(p.value))
+                                    ? displayCurrency(Number(p.value))
                                     : `${Number(p.value).toFixed(2)}×`;
                                   return (
                                     <div key={i} className="flex items-center justify-between gap-3 font-mono leading-relaxed">
@@ -2510,7 +2753,7 @@ export function SimulatorPage() {
                             strokeDasharray="4 4"
                             strokeWidth={2}
                             label={{
-                              value: `Target FIRE: ${unitMode === "nominal" ? fmtCurrency(fireNumber) : `${(fireNumber / (init || 1)).toFixed(2)}×`}`,
+                              value: `Target FIRE: ${unitMode === "nominal" ? displayCurrency(fireNumber) : `${(fireNumber / (init || 1)).toFixed(2)}×`}`,
                               fill: "#C084FC",
                               fontSize: 10,
                               position: "top"
@@ -2535,7 +2778,7 @@ export function SimulatorPage() {
                           </defs>
                           <CartesianGrid strokeDasharray="3 3" stroke="#1A2942" />
                           <XAxis dataKey="year" stroke="#556678" tick={{ fontSize: 10 }} />
-                          <YAxis stroke="#556678" tick={{ fontSize: 10 }} width={unitMode === "nominal" ? 76 : 48} tickFormatter={(v: any) => unitMode === "nominal" ? `Rp ${fmtJuta((Number(v) / 100) * init)}` : `${(Number(v) / 100).toFixed(1)}×`} />
+                          <YAxis stroke="#556678" tick={{ fontSize: 10 }} width={unitMode === "nominal" ? 76 : 48} tickFormatter={(v: any) => unitMode === "nominal" ? displayAxisJuta((Number(v) / 100) * init) : `${(Number(v) / 100).toFixed(1)}×`} />
                           <Tooltip content={(props: any) => {
                             if (!props.active || !props.payload?.length) return null;
                             const sorted = [...props.payload].sort((a: any, b: any) => (b.value ?? 0) - (a.value ?? 0));
@@ -2549,7 +2792,7 @@ export function SimulatorPage() {
                                     const label = scMeta?.shortLabel || p.dataKey;
                                     const valNum = Number(p.value);
                                     const formattedVal = unitMode === "nominal"
-                                      ? fmtCurrency((valNum / 100) * init)
+                                      ? displayCurrency((valNum / 100) * init)
                                       : `${(valNum / 100).toFixed(2)}×`;
                                     const isSelectedScen = scenario === p.dataKey;
                                     return (
@@ -2596,7 +2839,7 @@ export function SimulatorPage() {
                       <LineChart data={presetChartData.chart} margin={{ top: 5, right: 12, bottom: 16, left: 0 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#1A2942" />
                         <XAxis dataKey="year" stroke="#556678" tick={{ fontSize: 10 }} />
-                        <YAxis stroke="#556678" tick={{ fontSize: 10 }} width={unitMode === "nominal" ? 76 : 48} tickFormatter={(v: any) => unitMode === "nominal" ? `Rp ${fmtJuta((Number(v) / 100) * init)}` : `${(Number(v) / 100).toFixed(1)}×`} />
+                        <YAxis stroke="#556678" tick={{ fontSize: 10 }} width={unitMode === "nominal" ? 76 : 48} tickFormatter={(v: any) => unitMode === "nominal" ? displayAxisJuta((Number(v) / 100) * init) : `${(Number(v) / 100).toFixed(1)}×`} />
                         <Tooltip content={(props: any) => {
                           if (!props.active || !props.payload?.length) return null;
                           const sorted = [...props.payload].sort((a: any, b: any) => (b.value ?? 0) - (a.value ?? 0));
@@ -2622,7 +2865,7 @@ export function SimulatorPage() {
                                   }
                                   const valNum = Number(p.value);
                                   const formattedVal = unitMode === "nominal"
-                                    ? fmtCurrency((valNum / 100) * init)
+                                    ? displayCurrency((valNum / 100) * init)
                                     : `${(valNum / 100).toFixed(2)}×`;
                                   return (
                                     <div
@@ -2766,8 +3009,8 @@ export function SimulatorPage() {
                           <div className="text-[10px] text-zinc-500">{alloc}% · CAGR {assetCagr.toFixed(1)}%/thn</div>
                         </div>
                         <div className="text-right flex-shrink-0">
-                          <div className="text-xs font-semibold text-white">{fmtCurrency(nominal)}</div>
-                          <div className="text-[10px] text-sky-300">{fmtCurrency(real)} riil</div>
+                          <div className="text-xs font-semibold text-white">{displayCurrency(nominal)}</div>
+                          <div className="text-[10px] text-sky-300">{displayCurrency(real)} riil</div>
                         </div>
                       </div>
                     );
@@ -2779,20 +3022,57 @@ export function SimulatorPage() {
               <div className="rounded-lg border border-violet-400/20 bg-violet-500/5 p-5">
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between border-b border-white/5 pb-3">
                   <div>
-                    <p className="text-xs font-semibold uppercase tracking-[0.25em] text-violet-300/80">🔥 FIRE Calculator</p>
+                    <div className="flex items-center gap-2">
+                      <p className="text-xs font-semibold uppercase tracking-[0.25em] text-violet-300/80">🔥 FIRE Calculator</p>
+                      {isFireCustomized && (
+                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-amber-300">
+                          Diedit
+                        </span>
+                      )}
+                    </div>
                     <p className="mt-1 text-[11px] text-zinc-400">Financial Independence - estimasi kapan kamu bisa pensiun dari portofolio ini.</p>
                   </div>
-                  <span className="shrink-0 rounded-full bg-violet-400/10 px-3 py-1 text-[11px] text-violet-200">
-                    {withdrawalRate}% withdrawal rule
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {isLoggedIn && isFireDirty && (
+                      <button
+                        type="button"
+                        onClick={handleSaveFire}
+                        className="inline-flex items-center gap-1 rounded-md bg-emerald-500/20 border border-emerald-400/30 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/30 transition cursor-pointer"
+                      >
+                        <Save className="h-3 w-3" />
+                        Simpan FIRE
+                      </button>
+                    )}
+                    {isFireCustomized && (
+                      <button
+                        type="button"
+                        onClick={handleResetFire}
+                        className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-2 py-1 text-[10px] text-zinc-300 hover:bg-white/10 transition cursor-pointer"
+                        title="Reset FIRE ke default (20 jt, 4%)"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        Reset
+                      </button>
+                    )}
+                    <span className="shrink-0 rounded-full bg-violet-400/10 px-3 py-1 text-[11px] text-violet-200">
+                      {withdrawalRate}% withdrawal rule
+                    </span>
+                  </div>
                 </div>
+                {fireSaveNotice && (
+                  <p className="mt-2 flex items-center gap-1.5 text-[11px] text-emerald-300">
+                    <Check className="h-3.5 w-3.5 shrink-0" />
+                    <span>{fireSaveNotice}</span>
+                  </p>
+                )}
                 <div className="mt-4 grid gap-4 sm:grid-cols-2">
                   <MillionInput
                     label="Target pengeluaran / bulan"
                     value={fireTarget}
-                    onChange={setFireTarget}
+                    onChange={(v) => { setFireTarget(v); setFireSaveNotice(""); }}
                     suffix="jt"
                     description="Pengeluaran rutin saat sudah pensiun (harga hari ini)."
+                    masked={privacyMode}
                   />
                   <div className="space-y-3">
                     <div>
@@ -2802,7 +3082,7 @@ export function SimulatorPage() {
                           <button
                             key={rate}
                             type="button"
-                            onClick={() => setWithdrawalRate(rate)}
+                            onClick={() => { setWithdrawalRate(rate); setFireSaveNotice(""); }}
                             className={`rounded-md border px-3 py-2 text-xs font-semibold transition ${withdrawalRate === rate
                               ? "border-violet-300/60 bg-violet-400/15 text-white"
                               : "border-white/10 bg-white/5 text-zinc-400 hover:border-violet-300/30 hover:text-white"
@@ -2827,7 +3107,7 @@ export function SimulatorPage() {
                   </div>
                   <div className="rounded-lg border border-white/10 bg-[#0a0c11] p-3 text-center">
                     <p className="text-[10px] uppercase tracking-wider text-zinc-500">FIRE Number</p>
-                    <p className="mt-1.5 text-sm font-semibold text-amber-200">{fireNumber > 0 ? fmtCurrency(fireNumber) : "-"}</p>
+                    <p className="mt-1.5 text-sm font-semibold text-amber-200">{fireNumber > 0 ? displayCurrency(fireNumber) : "-"}</p>
                   </div>
                 </div>
 
@@ -2839,9 +3119,9 @@ export function SimulatorPage() {
                     />
                   </div>
                   <div className="mt-2 flex items-center justify-between text-[10px] text-zinc-500">
-                    <span>Sisa yang dibutuhkan: <strong className="text-amber-200">{fireGap > 0 ? fmtCurrency(fireGap) : "Tercapai"}</strong></span>
+                    <span>Sisa yang dibutuhkan: <strong className="text-amber-200">{fireGap > 0 ? displayCurrency(fireGap) : "Tercapai"}</strong></span>
                     {fireYear && (
-                      <span className="text-sky-300/80">Target nominal thn {fireYear}: {fmtCurrency(fireNominalTarget)}</span>
+                      <span className="text-sky-300/80">Target nominal thn {fireYear}: {displayCurrency(fireNominalTarget)}</span>
                     )}
                   </div>
                 </div>
@@ -3245,7 +3525,7 @@ export function SimulatorPage() {
                           stroke="#556678"
                           tick={{ fill: "#a1a1aa", fontSize: 11 }}
                           width={unitMode === "nominal" ? 85 : 55}
-                          tickFormatter={(v) => unitMode === "nominal" ? `Rp ${fmtJuta(Number(v))}` : `${Number(v).toFixed(1)}×`}
+                          tickFormatter={(v) => unitMode === "nominal" ? displayAxisJuta(Number(v)) : `${Number(v).toFixed(1)}×`}
                         />
                         <Tooltip content={(props: any) => {
                           if (!props.active || !props.payload?.length) return null;
@@ -3259,7 +3539,7 @@ export function SimulatorPage() {
                                 {sorted.map((p: any, i: number) => {
                                   const color = p.color || p.stroke || "#F59E0B";
                                   const formattedVal = unitMode === "nominal"
-                                    ? fmtCurrency(Number(p.value))
+                                    ? displayCurrency(Number(p.value))
                                     : `${Number(p.value).toFixed(2)}×`;
                                   return (
                                     <div key={i} className="flex items-center justify-between gap-3 font-mono leading-relaxed">
@@ -3301,7 +3581,7 @@ export function SimulatorPage() {
                             strokeDasharray="4 4"
                             strokeWidth={2}
                             label={{
-                              value: `Target FIRE: ${unitMode === "nominal" ? fmtCurrency(fireNumber) : `${(fireNumber / (init || 1)).toFixed(2)}×`}`,
+                              value: `Target FIRE: ${unitMode === "nominal" ? displayCurrency(fireNumber) : `${(fireNumber / (init || 1)).toFixed(2)}×`}`,
                               fill: "#C084FC",
                               fontSize: 10,
                               position: "top"
@@ -3340,7 +3620,7 @@ export function SimulatorPage() {
                             stroke="#556678"
                             tick={{ fontSize: 10 }}
                             width={unitMode === "nominal" ? 85 : 50}
-                            tickFormatter={(v: any) => unitMode === "nominal" ? `Rp ${fmtJuta((Number(v) / 100) * init)}` : `${(Number(v) / 100).toFixed(1)}×`}
+                            tickFormatter={(v: any) => unitMode === "nominal" ? displayAxisJuta((Number(v) / 100) * init) : `${(Number(v) / 100).toFixed(1)}×`}
                           />
                           <Tooltip content={(props: any) => {
                             if (!props.active || !props.payload?.length) return null;
@@ -3355,7 +3635,7 @@ export function SimulatorPage() {
                                     const label = scMeta?.shortLabel || p.dataKey;
                                     const valNum = Number(p.value);
                                     const formattedVal = unitMode === "nominal"
-                                      ? fmtCurrency((valNum / 100) * init)
+                                      ? displayCurrency((valNum / 100) * init)
                                       : `${(valNum / 100).toFixed(2)}×`;
                                     const isSelectedScen = scenario === p.dataKey;
                                     return (
@@ -3405,7 +3685,7 @@ export function SimulatorPage() {
                             stroke="#556678"
                             tick={{ fontSize: 10 }}
                             width={unitMode === "nominal" ? 85 : 50}
-                            tickFormatter={(v: any) => unitMode === "nominal" ? `Rp ${fmtJuta((Number(v) / 100) * init)}` : `${(Number(v) / 100).toFixed(1)}×`}
+                            tickFormatter={(v: any) => unitMode === "nominal" ? displayAxisJuta((Number(v) / 100) * init) : `${(Number(v) / 100).toFixed(1)}×`}
                           />
                           <Tooltip content={(props: any) => {
                             if (!props.active || !props.payload?.length) return null;
@@ -3432,7 +3712,7 @@ export function SimulatorPage() {
                                     }
                                     const valNum = Number(p.value);
                                     const formattedVal = unitMode === "nominal"
-                                      ? fmtCurrency((valNum / 100) * init)
+                                      ? displayCurrency((valNum / 100) * init)
                                       : `${(valNum / 100).toFixed(2)}×`;
                                     return (
                                       <div
@@ -3660,7 +3940,94 @@ export function SimulatorPage() {
                   </div>
                 )}
 
-                {/* 3. Tweak & Toggles */}
+                {/* 3. Pengaturan FIRE (terlihat saat grafik diperbesar) */}
+                {mode === "portfolio" && (
+                  <div className="rounded-xl border border-violet-400/20 bg-violet-500/5 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <h4 className="text-xs font-semibold uppercase tracking-wider text-violet-300">🔥 Pengaturan FIRE</h4>
+                        {isFireCustomized && (
+                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[8px] font-semibold text-amber-300">
+                            Diedit
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {isLoggedIn && isFireDirty && (
+                          <button
+                            type="button"
+                            onClick={handleSaveFire}
+                            className="inline-flex items-center gap-1 rounded-md bg-emerald-500/20 border border-emerald-400/30 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-500/30 transition cursor-pointer"
+                          >
+                            <Save className="h-3 w-3" />
+                            Simpan
+                          </button>
+                        )}
+                        {isFireCustomized && (
+                          <button
+                            type="button"
+                            onClick={handleResetFire}
+                            className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-1.5 py-0.5 text-[10px] text-zinc-300 hover:bg-white/10 transition cursor-pointer"
+                            title="Reset FIRE ke default"
+                          >
+                            <RotateCcw className="h-2.5 w-2.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <MillionInput
+                      label="Target pengeluaran / bulan"
+                      value={fireTarget}
+                      onChange={(v) => { setFireTarget(v); setFireSaveNotice(""); }}
+                      suffix="jt"
+                      masked={privacyMode}
+                    />
+
+                    <div className="space-y-1.5">
+                      <span className="text-[10px] text-zinc-400 font-medium uppercase">Withdrawal Rule</span>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {withdrawalRates.map((rate) => (
+                          <button
+                            key={rate}
+                            type="button"
+                            onClick={() => { setWithdrawalRate(rate); setFireSaveNotice(""); }}
+                            className={`rounded-lg py-1.5 text-xs font-semibold border transition cursor-pointer ${withdrawalRate === rate
+                              ? "border-violet-400/60 bg-violet-400/20 text-white"
+                              : "border-white/10 bg-zinc-900/60 text-zinc-400 hover:text-white"
+                              }`}
+                          >
+                            {rate}%
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 pt-1 text-center">
+                      <div className="rounded-lg border border-white/10 bg-black/30 p-2">
+                        <div className="text-[9px] uppercase text-zinc-500">FIRE Number</div>
+                        <div className="mt-0.5 text-xs font-semibold text-amber-200">
+                          {fireNumber > 0 ? displayCurrency(fireNumber) : "-"}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-white/10 bg-black/30 p-2">
+                        <div className="text-[9px] uppercase text-zinc-500">Tercapai</div>
+                        <div className="mt-0.5 text-xs font-semibold text-white">
+                          {fireYear ? `Tahun ke-${fireYear}` : ">50 tahun"}
+                        </div>
+                      </div>
+                    </div>
+
+                    {fireSaveNotice && (
+                      <p className="flex items-center gap-1.5 text-[11px] text-emerald-300">
+                        <Check className="h-3.5 w-3.5 shrink-0" />
+                        <span>{fireSaveNotice}</span>
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* 4. Tweak & Toggles */}
                 <div className="rounded-xl border border-white/5 bg-white/5 p-4 space-y-3">
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">Pengaturan Grafik</h4>
 
@@ -3841,20 +4208,30 @@ function StatCard({ label, value, color, sub }: { label: string; value: string; 
   );
 }
 
-function MillionInput({ label, value, onChange, suffix, description }: {
-  label: string; value: number; onChange: (v: number) => void; suffix: string; description?: string;
+function MillionInput({ label, value, onChange, suffix, description, masked }: {
+  label: string; value: number; onChange: (v: number) => void; suffix: string; description?: string; masked?: boolean;
 }) {
   return (
     <label className="grid gap-2 text-sm text-zinc-400">
       <span>{label}</span>
       <div className="flex items-center gap-2">
-        <input
-          type="number"
-          min="0"
-          value={value}
-          onChange={(e) => onChange(Number(e.target.value || 0))}
-          className="w-full rounded-lg border border-white/10 bg-[#0a0c11] px-4 py-3 text-white outline-none focus:border-amber-400 focus:ring-2 focus:ring-amber-400/20"
-        />
+        {masked ? (
+          <div className="flex w-full items-center justify-between rounded-lg border border-white/10 bg-[#0a0c11] px-4 py-3 text-zinc-400">
+            <span className="font-mono tracking-wider text-white">****</span>
+            <span className="inline-flex items-center gap-1 text-[10px] text-amber-300/80">
+              <EyeOff className="h-3 w-3" />
+              Privasi
+            </span>
+          </div>
+        ) : (
+          <input
+            type="number"
+            min="0"
+            value={value}
+            onChange={(e) => onChange(Number(e.target.value || 0))}
+            className="w-full rounded-lg border border-white/10 bg-[#0a0c11] px-4 py-3 text-white outline-none focus:border-amber-400 focus:ring-2 focus:ring-amber-400/20"
+          />
+        )}
         <span className="text-sm text-zinc-500">{suffix}</span>
       </div>
       {description && <p className="text-[11px] text-zinc-600">{description}</p>}

@@ -160,11 +160,24 @@ export type SimulatorPresetConfig = {
   weights: Record<string, number>;
 };
 
+export type SimulatorCapitalConfig = {
+  init: number;
+  monthly: number;
+  stepUp: number;
+};
+
+export type SimulatorFireConfig = {
+  fireTarget: number;
+  withdrawalRate: number;
+};
+
 export type SimulatorSettings = {
   presetOverrides: Record<string, Record<string, number>>;
   customPresets: SimulatorPresetConfig[];
   scenarioReturns: Record<string, Record<string, number>>;
   scenarioInflation: Record<string, number>;
+  capital?: SimulatorCapitalConfig;
+  fire?: SimulatorFireConfig;
 };
 
 export const emptySimulatorSettings = (): SimulatorSettings => ({
@@ -212,11 +225,37 @@ export function normalizeSimulatorSettings(raw: unknown): SimulatorSettings {
     }))
     .filter((item) => item.id && item.label);
 
+  const capitalRaw = input.capital && typeof input.capital === "object" ? (input.capital as Record<string, unknown>) : null;
+  const capital: SimulatorCapitalConfig | undefined =
+    capitalRaw &&
+    Number.isFinite(Number(capitalRaw.init)) &&
+    Number.isFinite(Number(capitalRaw.monthly)) &&
+    Number.isFinite(Number(capitalRaw.stepUp))
+      ? {
+          init: Math.max(0, Number(capitalRaw.init)),
+          monthly: Math.max(0, Number(capitalRaw.monthly)),
+          stepUp: Math.max(0, Number(capitalRaw.stepUp)),
+        }
+      : undefined;
+
+  const fireRaw = input.fire && typeof input.fire === "object" ? (input.fire as Record<string, unknown>) : null;
+  const fire: SimulatorFireConfig | undefined =
+    fireRaw &&
+    Number.isFinite(Number(fireRaw.fireTarget)) &&
+    Number.isFinite(Number(fireRaw.withdrawalRate))
+      ? {
+          fireTarget: Math.max(0, Number(fireRaw.fireTarget)),
+          withdrawalRate: Math.max(0.1, Number(fireRaw.withdrawalRate)),
+        }
+      : undefined;
+
   return {
     presetOverrides: cleanNestedNumericRecord(input.presetOverrides),
     customPresets,
     scenarioReturns: cleanNestedNumericRecord(input.scenarioReturns),
     scenarioInflation: cleanNumericRecord(input.scenarioInflation),
+    ...(capital ? { capital } : {}),
+    ...(fire ? { fire } : {}),
   };
 }
 

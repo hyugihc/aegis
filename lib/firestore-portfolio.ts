@@ -6,6 +6,7 @@ import {
   orderBy,
   query,
   serverTimestamp,
+  setDoc,
   writeBatch,
   type DocumentData,
   type WriteBatch,
@@ -305,7 +306,7 @@ export async function loadPortfolioFromFirestore(userId: string, fallbackUid?: s
         const aiSecure = await getSecureCredentials("ai_service", "main");
         if (aiSecure?.apiKey) data.settings.ai.apiKey = aiSecure.apiKey;
       } catch (error) {
-        console.error("Failed to load secure credentials:", error);
+        console.warn("Secure credentials unavailable:", error instanceof Error ? error.message : error);
       }
     }
   }
@@ -386,10 +387,7 @@ export async function loadPortfolioFromFirestore(userId: string, fallbackUid?: s
   return { data: normalizePortfolioData(data), exists: true };
 }
 
-export async function savePortfolioToFirestore(userId: string, data: PortfolioData) {
-  const normalizedData = normalizePortfolioData(data);
-  const writeOps: Array<(batch: WriteBatch) => void> = [];
-
+function prepareProfilePayload(normalizedData: PortfolioData) {
   const secureSettings = {
     ...normalizedData.settings,
     priceServices: {
@@ -428,13 +426,27 @@ export async function savePortfolioToFirestore(userId: string, data: PortfolioDa
     }).catch((err) => console.error("Failed to save AI credentials:", err));
   }
 
+  return cleanRecordValue({
+    ...normalizedData.profile,
+    currency: "IDR",
+    settings: secureSettings,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function saveProfileAndSettingsToFirestore(userId: string, data: PortfolioData) {
+  const normalizedData = normalizePortfolioData(data);
+  const payload = prepareProfilePayload(normalizedData);
+  await setDoc(userDocument(userId, PROFILE_COLLECTION, PROFILE_DOC), payload, { merge: true });
+}
+
+export async function savePortfolioToFirestore(userId: string, data: PortfolioData) {
+  const normalizedData = normalizePortfolioData(data);
+  const writeOps: Array<(batch: WriteBatch) => void> = [];
+  const profilePayload = prepareProfilePayload(normalizedData);
+
   writeOps.push((batch) => {
-    batch.set(userDocument(userId, PROFILE_COLLECTION, PROFILE_DOC), {
-      ...normalizedData.profile,
-      currency: "IDR",
-      settings: secureSettings,
-      updatedAt: serverTimestamp(),
-    });
+    batch.set(userDocument(userId, PROFILE_COLLECTION, PROFILE_DOC), profilePayload);
   });
 
   const holdingLabels = getHoldingLabels(normalizedData.settings);

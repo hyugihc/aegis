@@ -145,6 +145,11 @@ async function getCredentials(body: GetBody, token: string, userId: string, fall
     return NextResponse.json({ credentials: null });
   }
 
+  if (response.status === 429) {
+    console.warn("Firestore quota exceeded while loading secure credentials.");
+    return NextResponse.json({ credentials: null, quotaExceeded: true });
+  }
+
   if (!response.ok) {
     const payload = await response.text();
     console.error("Failed to load secure credentials:", payload);

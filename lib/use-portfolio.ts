@@ -2,7 +2,11 @@
 
 import { SetStateAction, useCallback, useEffect, useRef, useState } from "react";
 import type { User } from "firebase/auth";
-import { loadPortfolioFromFirestore, savePortfolioToFirestore } from "@/lib/firestore-portfolio";
+import {
+  loadPortfolioFromFirestore,
+  savePortfolioToFirestore,
+  saveProfileAndSettingsToFirestore,
+} from "@/lib/firestore-portfolio";
 import { emptyPortfolio, normalizePortfolioData, type PortfolioData } from "@/lib/portfolio";
 
 const STORAGE_KEY = "aegis:phase-1:portfolio";
@@ -161,14 +165,34 @@ export function usePortfolio(userId: string, authUser?: User | null) {
 
   // Debounced save to Firestore
   useEffect(() => {
-    if (loadedStorageKey !== scopedStorageKey) return;
+    if (userId === "anonymous" || loadedStorageKey !== scopedStorageKey) return;
     const serialized = JSON.stringify(data);
     if (serialized === lastSavedRef.current) return;
 
     const timer = window.setTimeout(async () => {
       setSyncStatus("Saving to Firestore...");
       try {
-        await savePortfolioToFirestore(userId, data);
+        let onlyProfileOrSettingsChanged = false;
+        if (lastSavedRef.current) {
+          try {
+            const prev = JSON.parse(lastSavedRef.current) as PortfolioData;
+            onlyProfileOrSettingsChanged =
+              JSON.stringify(prev.holdings) === JSON.stringify(data.holdings) &&
+              JSON.stringify(prev.snapshots) === JSON.stringify(data.snapshots) &&
+              JSON.stringify(prev.autoPortfolio) === JSON.stringify(data.autoPortfolio) &&
+              JSON.stringify(prev.cashflow) === JSON.stringify(data.cashflow) &&
+              JSON.stringify(prev.masters) === JSON.stringify(data.masters) &&
+              JSON.stringify(prev.shareTokens) === JSON.stringify(data.shareTokens);
+          } catch {
+            onlyProfileOrSettingsChanged = false;
+          }
+        }
+
+        if (onlyProfileOrSettingsChanged) {
+          await saveProfileAndSettingsToFirestore(userId, data);
+        } else {
+          await savePortfolioToFirestore(userId, data);
+        }
         lastSavedRef.current = serialized;
         setSyncStatus("Synced with Firestore");
       } catch (error) {

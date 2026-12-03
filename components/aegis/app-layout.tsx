@@ -21,7 +21,8 @@ import {
   Cloud,
   CloudOff,
   CloudAlert,
-  Loader2
+  Loader2,
+  Sparkles
 } from "lucide-react";
 import { firebaseAuth } from "@/lib/firebase";
 import { usePortfolioContext } from "@/context/portfolio-context";
@@ -136,7 +137,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const isPublicSimulator = pathname === "/simulator" || pathname?.startsWith("/simulator/");
   const isPublicShare = pathname?.startsWith("/share/");
-  const isPublicRoute = isPublicSimulator || isPublicShare;
+  const isPublicVersion = pathname === "/version" || pathname?.startsWith("/version/");
+  const isPublicRoute = isPublicSimulator || isPublicShare || isPublicVersion;
 
   if (loading) {
     return (
@@ -165,12 +167,36 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                       Simulator Publik
                     </span>
                   )}
+                  {isPublicVersion && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-orange-400/20 bg-orange-400/10 px-2.5 py-0.5 text-xs font-medium text-orange-300">
+                      <Sparkles size={12} />
+                      Version & Roadmap
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-3">
+                  {isPublicVersion && (
+                    <Link
+                      href="/simulator"
+                      className="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-amber-400/30 hover:text-white"
+                    >
+                      <Calculator size={13} />
+                      <span>Simulator Portofolio</span>
+                    </Link>
+                  )}
+                  {isPublicSimulator && (
+                    <Link
+                      href="/version"
+                      className="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-orange-400/30 hover:text-white"
+                    >
+                      <Sparkles size={13} />
+                      <span>Roadmap</span>
+                    </Link>
+                  )}
                   <Link
                     href="/"
-                    className="inline-flex items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3.5 py-1.5 text-xs font-semibold text-amber-200 shadow-[0_0_15px_rgba(251,191,36,0.1)] transition-all hover:border-amber-400/60 hover:bg-amber-400/20 hover:text-white"
+                    className="inline-flex items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3.5 py-1.5 text-xs font-semibold text-amber-200 shadow-[0_0_15px_rgba(251,191,36,0.15)] transition-all hover:border-amber-400/60 hover:bg-amber-400/20 hover:text-white"
                   >
                     <LogIn size={14} />
                     <span>Masuk ke Aegis</span>

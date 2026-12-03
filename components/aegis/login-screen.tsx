@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Flame, KeyRound, LogIn, ShieldCheck, Sparkles, Mail, Lock, Eye, EyeOff, UserPlus, Calculator, ArrowRight } from "lucide-react";
 import { signInWithPopup, signInWithEmailAndPassword, createUserWithEmailAndPassword } from "firebase/auth";
 import { firebaseAuth, googleProvider } from "@/lib/firebase";
+import { appRelease } from "@/components/aegis/constants";
 
 export function LoginScreen() {
   const [emailMode, setEmailMode] = useState<"signin" | "signup">("signin");
@@ -30,7 +31,7 @@ export function LoginScreen() {
   async function handleEmailAuth(e: React.FormEvent) {
     e.preventDefault();
     if (busy) return;
-    
+
     if (!email || !email.includes("@")) {
       setError("Masukkan email yang valid.");
       return;
@@ -91,7 +92,7 @@ export function LoginScreen() {
     <main className="relative min-h-screen overflow-hidden bg-[#050505] px-4 py-6 text-zinc-100 sm:px-6 lg:px-8">
       {/* Background Gradients */}
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(75%_65%_at_50%_18%,rgba(245,158,11,0.16),transparent_52%),linear-gradient(180deg,rgba(255,255,255,0.04),transparent_26rem)]" />
-      
+
       {/* Animated Fire Effect */}
       <div className="login-fire" aria-hidden="true">
         <span className="login-fire-core" />
@@ -103,8 +104,20 @@ export function LoginScreen() {
       <div className="relative mx-auto grid min-h-[calc(100vh-3rem)] max-w-6xl items-center gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(22rem,0.65fr)]">
         {/* Pitch / Hero Section */}
         <section className="max-w-3xl">
-          <div className="inline-flex items-center gap-2 rounded-md border border-amber-300/20 bg-black/25 px-3 py-1.5 text-xs font-semibold uppercase tracking-[0.22em] text-amber-200">
-            <ShieldCheck size={14} /> Aegis
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="inline-flex items-center gap-2 rounded-md border border-amber-300/20 bg-black/25 px-3 py-1.5 text-xs font-semibold uppercase tracking-[0.22em] text-amber-200">
+              <ShieldCheck size={14} /> Aegis
+            </div>
+            <Link
+              href="/version"
+              className="group inline-flex items-center gap-2 rounded-md border border-orange-500/25 bg-orange-500/10 px-3 py-1.5 text-xs font-medium text-orange-200 shadow-[0_0_15px_rgba(249,115,22,0.1)] transition-all hover:border-orange-500/50 hover:bg-orange-500/20 hover:text-white"
+            >
+              <Sparkles size={13} className="text-orange-400" />
+              <span>v{appRelease.versionNumber} {appRelease.codeName}</span>
+              <span className="text-zinc-600">•</span>
+              <span className="text-[11px] text-orange-300/80 group-hover:text-orange-200">Roadmap & Changelog</span>
+              <ArrowRight size={12} className="transition-transform group-hover:translate-x-0.5" />
+            </Link>
           </div>
           <h1 className="mt-6 text-4xl font-semibold tracking-tight text-white sm:text-6xl">
             Portfolio clarity, guarded.
@@ -157,7 +170,7 @@ export function LoginScreen() {
         <section className="relative overflow-hidden rounded-lg border border-white/10 bg-zinc-950/72 shadow-[0_28px_90px_-54px_rgba(245,158,11,0.72)] backdrop-blur-xl">
           {/* Top Amber Highlight */}
           <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-amber-300/70 to-transparent" />
-          
+
           <div className="p-6 sm:p-7">
             {/* Header */}
             <div className="flex h-12 w-12 items-center justify-center rounded-md border border-amber-300/25 bg-amber-300/[0.08] text-amber-200">
@@ -314,39 +327,42 @@ export function LoginScreen() {
               </button>
             </div>
 
-            {/* Quick Public Simulator Link */}
-            <div className="mt-5 border-t border-white/5 pt-4">
-              <Link
-                href="/simulator"
-                className="group flex w-full items-center justify-between rounded-lg border border-amber-400/25 bg-gradient-to-r from-amber-400/[0.08] via-amber-400/[0.03] to-transparent p-3 text-xs text-zinc-300 transition-all hover:border-amber-400/50 hover:bg-amber-400/[0.12] hover:text-white"
-              >
-                <div className="flex items-center gap-2.5">
-                  <div className="flex h-7 w-7 items-center justify-center rounded-md border border-amber-400/30 bg-amber-400/15 text-amber-300 shadow-[0_0_10px_rgba(251,191,36,0.15)]">
-                    <Calculator size={14} />
-                  </div>
-                  <div className="text-left">
-                    <div className="font-medium text-zinc-200 group-hover:text-amber-200">
-                      Coba Simulator Portofolio
-                    </div>
-                    <div className="text-[11px] text-zinc-400">
-                      Akses langsung tanpa login (<span className="text-amber-300 font-mono">/simulator</span>)
-                    </div>
-                  </div>
-                </div>
-                <span className="flex items-center gap-1 text-[11px] font-semibold text-amber-300">
-                  Coba Sekarang <ArrowRight size={12} className="transition-transform group-hover:translate-x-0.5" />
-                </span>
-              </Link>
-            </div>
-
             {/* Footer Notice */}
-            <div className="mt-6 flex items-center gap-2 border-t border-white/5 pt-4 text-xs text-zinc-500">
-              <Sparkles size={14} className="text-amber-200" />
-              Private command center for your portfolio.
+            <div className="mt-6 flex items-center justify-between border-t border-white/5 pt-4 text-xs text-zinc-500">
+              <div className="flex items-center gap-2">
+                <Sparkles size={14} className="text-amber-200" />
+                <span>Private command center</span>
+              </div>
+              <Link
+                href="/version"
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-400 transition hover:text-amber-300 hover:underline"
+              >
+                <span>v{appRelease.versionNumber} Roadmap</span>
+                <ArrowRight size={10} />
+              </Link>
             </div>
           </div>
         </section>
       </div>
+
+      {/* Page Footer */}
+      <footer className="relative mx-auto mt-6 max-w-6xl border-t border-white/5 pt-4 pb-2">
+        <div className="flex flex-col items-center justify-between gap-3 text-center sm:flex-row sm:text-left text-xs text-zinc-500">
+          <Link
+            href="/version"
+            className="inline-flex items-center gap-2 text-zinc-400 transition hover:text-amber-300"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-orange-400 animate-pulse" />
+            <span>Aegis v{appRelease.version} @{appRelease.month} {appRelease.year} — Codename {appRelease.codeName}</span>
+            <span className="rounded border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-zinc-400">
+              Version & Roadmap
+            </span>
+          </Link>
+          <div className="text-[11px] text-zinc-600">
+            Aegis Portfolio Guard
+          </div>
+        </div>
+      </footer>
     </main>
   );
 }

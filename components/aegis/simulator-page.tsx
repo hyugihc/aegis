@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import {
   Area, AreaChart, Line, LineChart,
@@ -8,7 +8,16 @@ import {
   ReferenceLine,
 } from "recharts";
 import { Card } from "@/components/ui/card";
-import { Pencil, X, Maximize2, Minimize2, Download, Info } from "lucide-react";
+import { Pencil, X, Maximize2, Minimize2, Download, Info, Database, Save, Plus, RotateCcw, Trash2, Check, SlidersHorizontal } from "lucide-react";
+import { usePortfolioContext } from "@/context/portfolio-context";
+import {
+  emptySimulatorSettings,
+  lineRows,
+  type Holding,
+  type PortfolioData,
+  type SimulatorPresetConfig,
+  type Snapshot,
+} from "@/lib/portfolio";
 
 // ΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉ
 // ASSET UNIVERSE - per-year return tables (20 entries, % per year)
@@ -658,6 +667,8 @@ type Preset = {
   desc: string;
   color: string;
   weights: Partial<WeightMap>;
+  isCustom?: boolean;
+  isCustomized?: boolean;
 };
 
 const PRESETS: Preset[] = [
@@ -756,6 +767,79 @@ const PRESETS: Preset[] = [
 
 function emptyWeights(): WeightMap {
   return Object.fromEntries(ASSETS.map((a) => [a.key, 0]));
+}
+
+function cleanWeightsRecord(weights: WeightMap): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const a of ASSETS) {
+    const val = Number(weights[a.key] || 0);
+    if (Number.isFinite(val) && val > 0) {
+      out[a.key] = Math.round(val * 100) / 100;
+    }
+  }
+  return out;
+}
+
+function weightsEqual(a: Partial<WeightMap>, b: Partial<WeightMap>): boolean {
+  return ASSETS.every((asset) => Math.abs((Number(a[asset.key]) || 0) - (Number(b[asset.key]) || 0)) < 0.01);
+}
+
+function mapHoldingToSimulatorAsset(holding: Holding): AssetKey {
+  const text = `${holding.assetSymbol} ${holding.asset} ${holding.label} ${holding.assetType} ${holding.accountCategory} ${holding.investmentType}`.toLowerCase();
+  if (/\b(btc|bitcoin)\b/.test(text)) return "btc";
+  if (/\b(paxg|xau|gold|emas|antam)\b/.test(text) || text.includes("logam mulia")) return "gold";
+  if (/\b(xag|silver|perak)\b/.test(text)) return "silver";
+  if (/\b(usdt|usdc|dai|busd|fdusd|pyusd|stablecoin)\b/.test(text)) return "stablecoin";
+  if (/\b(qqq|qqqm|nasdaq)\b/.test(text)) return "qqq";
+  if (/\b(spy|voo|ivv|sp500|s&p)\b/.test(text)) return "sp500";
+  if (/\b(vwra|iwda|swda|vt)\b/.test(text) || text.includes("global equity") || text.includes("global stock")) return "vwra";
+  if (/\b(veur|eustoxx)\b/.test(text) || text.includes("europe")) return "veur";
+  if (/\b(vwo|eimi|eem|ihsg|idx|lq45|bbca|bbri|bmri|tlkm|asii)\b/.test(text) || text.includes("emerging") || text.includes("indonesia")) return "em";
+  if (/\b(tlt|govz|30y)\b/.test(text)) return "us30y";
+  if (/\b(ief|10y)\b/.test(text)) return "us10y";
+  if (/\b(shy|sgov|bil|tbill|2y)\b/.test(text) || text.includes("t-bill")) return "us2y";
+  if (/\b(tips|schp)\b/.test(text)) return "tips";
+  if (/\b(reit|vnq)\b/.test(text) || text.includes("properti") || text.includes("real estate")) return "reit";
+  if (/\b(uso|wti|brent|oil)\b/.test(text)) return "oil";
+  if (/\b(ung|natgas)\b/.test(text) || text.includes("natural gas")) return "natgas";
+  if (/\b(djp|gsg|dbc|cmdty)\b/.test(text) || text.includes("commodity") || text.includes("komoditas")) return "cmdty";
+  if (/\b(cash|ori|sbr|sbn|rdpu|deposito|idr|usd)\b/.test(text) || text.includes("money market") || text.includes("tabungan")) return "cash";
+
+  const typeText = `${holding.assetType} ${holding.accountCategory}`.toLowerCase();
+  if (typeText.includes("crypto")) return "btc";
+  if (typeText.includes("stock") || typeText.includes("equity") || typeText.includes("etf") || typeText.includes("saham")) return "vwra";
+  if (typeText.includes("bond") || typeText.includes("obligasi") || typeText.includes("fixed")) return "us10y";
+  if (typeText.includes("commodity") || typeText.includes("komoditas")) return "cmdty";
+  return "cash";
+}
+
+function buildWeightsFromSnapshot(data: PortfolioData, snapshot: Snapshot): WeightMap {
+  const rows = lineRows(data, snapshot).filter((row) => row.value > 0);
+  const totals: Record<string, number> = {};
+  let grandTotal = 0;
+
+  for (const row of rows) {
+    const key = mapHoldingToSimulatorAsset(row.holding);
+    totals[key] = (totals[key] ?? 0) + row.value;
+    grandTotal += row.value;
+  }
+
+  const next = emptyWeights();
+  if (grandTotal <= 0) return next;
+
+  const entries = Object.entries(totals).sort((a, b) => b[1] - a[1]);
+  let allocated = 0;
+  entries.forEach(([key, value], index) => {
+    if (index === entries.length - 1) {
+      next[key] = Math.max(0, 100 - allocated);
+    } else {
+      const pct = Math.round((value / grandTotal) * 100);
+      next[key] = pct;
+      allocated += pct;
+    }
+  });
+
+  return next;
 }
 
 // ΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉ
@@ -1094,9 +1178,68 @@ const horizons = [10, 15, 20];
 // MAIN APP COMPONENT
 // ΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉ
 
+const DEFAULT_SCENARIO_INFLATION: Record<ScenarioId, number> = {
+  normal: Math.round(getInflationCagr(INFLATION_RATES.normal) * 10) / 10,
+  goldilocks: Math.round(getInflationCagr(INFLATION_RATES.goldilocks) * 10) / 10,
+  aiboom: Math.round(getInflationCagr(INFLATION_RATES.aiboom) * 10) / 10,
+  mild: Math.round(getInflationCagr(INFLATION_RATES.mild) * 10) / 10,
+  stagflasi: Math.round(getInflationCagr(INFLATION_RATES.stagflasi) * 10) / 10,
+  oilshock: Math.round(getInflationCagr(INFLATION_RATES.oilshock) * 10) / 10,
+  dalio: Math.round(getInflationCagr(INFLATION_RATES.dalio) * 10) / 10,
+};
+
+const EMPTY_CUSTOM_RETURNS: Record<ScenarioId, Partial<WeightMap>> = {
+  normal: {},
+  mild: {},
+  dalio: {},
+  goldilocks: {},
+  stagflasi: {},
+  oilshock: {},
+  aiboom: {},
+};
+
 export function SimulatorPage() {
-  const [weights, setWeights] = useState<WeightMap>({ ...emptyWeights(), sp500: 35, vwra: 25, gold: 10, btc: 15, us2y: 10, stablecoin: 5 });
+  const { data, setData, user, syncStatus } = usePortfolioContext();
+  const isLoggedIn = Boolean(user);
+  const savedSimulator = useMemo(
+    () => data.settings?.simulator ?? emptySimulatorSettings(),
+    [data.settings?.simulator],
+  );
+
+  const allPresets = useMemo<Preset[]>(() => {
+    const builtIn = PRESETS.map((p) => {
+      const override = savedSimulator.presetOverrides?.[p.id];
+      if (override && Object.keys(override).length > 0) {
+        return { ...p, weights: override, isCustomized: true };
+      }
+      return p;
+    });
+    const custom = (savedSimulator.customPresets ?? []).map((cp) => ({
+      id: cp.id,
+      label: cp.label,
+      desc: cp.desc || "Preset portofolio tersimpan Anda",
+      color: cp.color || "#38BDF8",
+      weights: cp.weights,
+      isCustom: true,
+    }));
+    return [...builtIn, ...custom];
+  }, [savedSimulator.customPresets, savedSimulator.presetOverrides]);
+
+  const sortedSnapshots = useMemo(
+    () => [...(data.snapshots ?? [])].sort((a, b) => b.date.localeCompare(a.date)),
+    [data.snapshots],
+  );
+
+  const [weights, setWeights] = useState<WeightMap>(() => ({ ...emptyWeights(), ...PRESETS[0].weights }) as WeightMap);
   const [activePreset, setActivePreset] = useState<string>("aegis_a");
+  const [editingPresetId, setEditingPresetId] = useState<string>("aegis_a");
+  const [selectedSnapshotId, setSelectedSnapshotId] = useState<string>("");
+  const [snapshotStatus, setSnapshotStatus] = useState<string>("");
+  const [isCreatingPreset, setIsCreatingPreset] = useState(false);
+  const [newPresetName, setNewPresetName] = useState("");
+  const [presetSaveNotice, setPresetSaveNotice] = useState("");
+  const [scenarioSaveNotice, setScenarioSaveNotice] = useState("");
+
   const [scenario, setScenario] = useState<ScenarioId>("normal");
   const [btcScenario, setBtcScenario] = useState<BtcScenarioId>("base");
   const [crisisOnsetYear, setCrisisOnsetYear] = useState<number>(3);
@@ -1105,15 +1248,7 @@ export function SimulatorPage() {
 
   const [init, setInit] = useState(1000);
   const [monthly, setMonthly] = useState(7);
-  const [scenarioInflation, setScenarioInflation] = useState<Record<ScenarioId, number>>({
-    normal: Math.round(getInflationCagr(INFLATION_RATES.normal) * 10) / 10,
-    goldilocks: Math.round(getInflationCagr(INFLATION_RATES.goldilocks) * 10) / 10,
-    aiboom: Math.round(getInflationCagr(INFLATION_RATES.aiboom) * 10) / 10,
-    mild: Math.round(getInflationCagr(INFLATION_RATES.mild) * 10) / 10,
-    stagflasi: Math.round(getInflationCagr(INFLATION_RATES.stagflasi) * 10) / 10,
-    oilshock: Math.round(getInflationCagr(INFLATION_RATES.oilshock) * 10) / 10,
-    dalio: Math.round(getInflationCagr(INFLATION_RATES.dalio) * 10) / 10,
-  });
+  const [scenarioInflation, setScenarioInflation] = useState<Record<ScenarioId, number>>(DEFAULT_SCENARIO_INFLATION);
   const customInflation = scenarioInflation[scenario];
   const activeInflationRates = useMemo(() => {
     return getScenarioInflationRates(scenario, crisisOnsetYear, 51, customInflation);
@@ -1126,17 +1261,60 @@ export function SimulatorPage() {
 
   // Scenario-specific CAGR override values
   const [customReturns, setCustomReturns] = useState<Record<ScenarioId, Partial<WeightMap>>>(() => ({
-    normal: {},
-    mild: {},
-    dalio: {},
-    goldilocks: {},
-    stagflasi: {},
-    oilshock: {},
-    aiboom: {},
+    ...EMPTY_CUSTOM_RETURNS,
   }));
   const [isWeightsModalOpen, setIsWeightsModalOpen] = useState(false);
   const [isReturnsModalOpen, setIsReturnsModalOpen] = useState(false);
   const [selectedScenarioForEdit, setSelectedScenarioForEdit] = useState<ScenarioId>("normal");
+
+  const hydratedSignatureRef = useRef<string>("");
+  useEffect(() => {
+    const isStillLoading = syncStatus.toLowerCase().startsWith("loading");
+    const signature = `${user?.uid ?? "anon"}:${isStillLoading ? "loading" : "ready"}`;
+    if (isStillLoading || hydratedSignatureRef.current === signature) return;
+    hydratedSignatureRef.current = signature;
+
+    const nextInflation: Record<ScenarioId, number> = { ...DEFAULT_SCENARIO_INFLATION };
+    (Object.keys(DEFAULT_SCENARIO_INFLATION) as ScenarioId[]).forEach((sid) => {
+      const savedInf = savedSimulator.scenarioInflation?.[sid];
+      if (savedInf !== undefined && Number.isFinite(savedInf)) {
+        nextInflation[sid] = savedInf;
+      }
+    });
+    setScenarioInflation(nextInflation);
+
+    const nextReturns: Record<ScenarioId, Partial<WeightMap>> = {
+      normal: {},
+      mild: {},
+      dalio: {},
+      goldilocks: {},
+      stagflasi: {},
+      oilshock: {},
+      aiboom: {},
+    };
+    (Object.keys(EMPTY_CUSTOM_RETURNS) as ScenarioId[]).forEach((sid) => {
+      const savedRet = savedSimulator.scenarioReturns?.[sid];
+      if (savedRet && typeof savedRet === "object") {
+        nextReturns[sid] = { ...savedRet };
+      }
+    });
+    setCustomReturns(nextReturns);
+
+    const activeOrDefault = allPresets.find((p) => p.id === editingPresetId) ?? allPresets[0];
+    if (activeOrDefault && activePreset) {
+      setWeights({ ...emptyWeights(), ...activeOrDefault.weights } as WeightMap);
+    }
+  }, [user?.uid, syncStatus, savedSimulator, allPresets, editingPresetId, activePreset]);
+
+  useEffect(() => {
+    if (sortedSnapshots.length === 0) {
+      setSelectedSnapshotId("");
+      return;
+    }
+    if (!selectedSnapshotId || !sortedSnapshots.some((s) => s.id === selectedSnapshotId)) {
+      setSelectedSnapshotId(sortedSnapshots[0].id);
+    }
+  }, [sortedSnapshots, selectedSnapshotId]);
 
   // Maximized Chart States
   const [isChartMaximized, setIsChartMaximized] = useState(false);
@@ -1153,17 +1331,53 @@ export function SimulatorPage() {
   // Selected scenario custom returns override
   const activeCustomReturns = customReturns[scenario];
 
+  const editingPresetObj = useMemo(
+    () => allPresets.find((p) => p.id === editingPresetId) ?? null,
+    [allPresets, editingPresetId],
+  );
+  const isPresetDirty = useMemo(() => {
+    if (!editingPresetObj) return false;
+    return !weightsEqual(weights, editingPresetObj.weights);
+  }, [weights, editingPresetObj]);
+
+  const isScenarioDirty = (scen: ScenarioId) => {
+    const savedRet = savedSimulator.scenarioReturns?.[scen] ?? {};
+    const curRet = customReturns[scen] ?? {};
+    const retChanged = ASSETS.some((a) => {
+      const curVal = curRet[a.key];
+      const savedVal = savedRet[a.key];
+      const normCur = curVal !== undefined && Number.isFinite(Number(curVal)) ? Number(curVal) : undefined;
+      const normSaved = savedVal !== undefined && Number.isFinite(Number(savedVal)) ? Number(savedVal) : undefined;
+      return normCur !== normSaved;
+    });
+    const savedInf = savedSimulator.scenarioInflation?.[scen] ?? DEFAULT_SCENARIO_INFLATION[scen];
+    const curInf = scenarioInflation[scen] ?? DEFAULT_SCENARIO_INFLATION[scen];
+    return retChanged || Math.abs(curInf - savedInf) > 0.001;
+  };
+
+  const hasSavedScenarioOverride = (scen: ScenarioId) => {
+    const savedRet = savedSimulator.scenarioReturns?.[scen];
+    const savedInf = savedSimulator.scenarioInflation?.[scen];
+    return Boolean(
+      (savedRet && Object.keys(savedRet).length > 0) ||
+      (savedInf !== undefined && Math.abs(savedInf - DEFAULT_SCENARIO_INFLATION[scen]) > 0.001),
+    );
+  };
+
   // Dynamic set weights
   const setW = (key: AssetKey, val: string) => {
     const n = Math.max(0, Math.min(100, Number(val) || 0));
     setWeights((prev) => ({ ...prev, [key]: n }));
     setActivePreset("");
+    setPresetSaveNotice("");
   };
 
   const applyPreset = (p: Preset) => {
     const w = { ...emptyWeights(), ...p.weights } as WeightMap;
     setWeights(w);
     setActivePreset(p.id);
+    setEditingPresetId(p.id);
+    setPresetSaveNotice("");
   };
 
   const handleNormalize = () => {
@@ -1177,6 +1391,173 @@ export function SimulatorPage() {
     });
     setWeights(nw);
     setActivePreset("");
+    setPresetSaveNotice("");
+  };
+
+  const handlePullFromSnapshot = () => {
+    const snap = sortedSnapshots.find((s) => s.id === selectedSnapshotId) ?? sortedSnapshots[0];
+    if (!snap) return;
+    const nextInit = Math.max(0, Math.round((snap.totalValue / 1_000_000) * 10) / 10);
+    const nextWeights = buildWeightsFromSnapshot(data, snap);
+    setInit(nextInit);
+    const hasMappedWeights = Object.values(nextWeights).some((v) => v > 0);
+    if (hasMappedWeights) {
+      setWeights(nextWeights);
+      setActivePreset("");
+    }
+    setSnapshotStatus(
+      `Data snapshot ${snap.date} diterapkan (Modal Rp ${nextInit.toLocaleString("id-ID")} jt${hasMappedWeights ? " + alokasi aset" : ""}).`,
+    );
+  };
+
+  const handleSavePresetEdits = () => {
+    if (!isLoggedIn || !editingPresetObj) return;
+    const cleaned = cleanWeightsRecord(weights);
+    setData((prev) => {
+      const currentSim = prev.settings?.simulator ?? emptySimulatorSettings();
+      if (editingPresetObj.isCustom) {
+        const nextCustom = currentSim.customPresets.map((cp) =>
+          cp.id === editingPresetObj.id ? { ...cp, weights: cleaned } : cp,
+        );
+        return {
+          ...prev,
+          settings: {
+            ...prev.settings,
+            simulator: { ...currentSim, customPresets: nextCustom },
+          },
+        };
+      }
+      return {
+        ...prev,
+        settings: {
+          ...prev.settings,
+          simulator: {
+            ...currentSim,
+            presetOverrides: {
+              ...currentSim.presetOverrides,
+              [editingPresetObj.id]: cleaned,
+            },
+          },
+        },
+      };
+    });
+    setActivePreset(editingPresetObj.id);
+    setPresetSaveNotice(`Perubahan preset "${editingPresetObj.label.split(" - ")[0]}" tersimpan.`);
+  };
+
+  const handleResetPresetOverride = (presetId: string) => {
+    if (!isLoggedIn) return;
+    const basePreset = PRESETS.find((p) => p.id === presetId);
+    if (!basePreset) return;
+    setData((prev) => {
+      const currentSim = prev.settings?.simulator ?? emptySimulatorSettings();
+      const nextOverrides = { ...currentSim.presetOverrides };
+      delete nextOverrides[presetId];
+      return {
+        ...prev,
+        settings: {
+          ...prev.settings,
+          simulator: { ...currentSim, presetOverrides: nextOverrides },
+        },
+      };
+    });
+    setWeights({ ...emptyWeights(), ...basePreset.weights } as WeightMap);
+    setActivePreset(basePreset.id);
+    setEditingPresetId(basePreset.id);
+    setPresetSaveNotice(`Preset "${basePreset.label.split(" - ")[0]}" dikembalikan ke default.`);
+  };
+
+  const handleSaveAsNewPreset = () => {
+    if (!isLoggedIn) return;
+    const label = newPresetName.trim();
+    if (!label) return;
+    const id = `custom_${Date.now()}`;
+    const cleaned = cleanWeightsRecord(weights);
+    const newPreset: SimulatorPresetConfig = {
+      id,
+      label,
+      desc: "Preset kustom tersimpan",
+      color: "#38BDF8",
+      weights: cleaned,
+    };
+    setData((prev) => {
+      const currentSim = prev.settings?.simulator ?? emptySimulatorSettings();
+      return {
+        ...prev,
+        settings: {
+          ...prev.settings,
+          simulator: {
+            ...currentSim,
+            customPresets: [...currentSim.customPresets, newPreset],
+          },
+        },
+      };
+    });
+    setActivePreset(id);
+    setEditingPresetId(id);
+    setNewPresetName("");
+    setIsCreatingPreset(false);
+    setPresetSaveNotice(`Preset baru "${label}" tersimpan.`);
+  };
+
+  const handleDeleteCustomPreset = (presetId: string) => {
+    if (!isLoggedIn) return;
+    setData((prev) => {
+      const currentSim = prev.settings?.simulator ?? emptySimulatorSettings();
+      return {
+        ...prev,
+        settings: {
+          ...prev.settings,
+          simulator: {
+            ...currentSim,
+            customPresets: currentSim.customPresets.filter((cp) => cp.id !== presetId),
+          },
+        },
+      };
+    });
+    if (editingPresetId === presetId) {
+      setEditingPresetId("aegis_a");
+      setActivePreset("");
+    }
+    setPresetSaveNotice("Preset kustom dihapus.");
+  };
+
+  const handleSaveScenarioEdits = (scen: ScenarioId) => {
+    if (!isLoggedIn) return;
+    const cleanedReturns: Record<string, number> = {};
+    for (const [k, v] of Object.entries(customReturns[scen] ?? {})) {
+      if (v !== undefined && Number.isFinite(Number(v))) {
+        cleanedReturns[k] = Number(v);
+      }
+    }
+    const infVal = scenarioInflation[scen];
+    setData((prev) => {
+      const currentSim = prev.settings?.simulator ?? emptySimulatorSettings();
+      const nextScenarioReturns = { ...currentSim.scenarioReturns };
+      if (Object.keys(cleanedReturns).length > 0) {
+        nextScenarioReturns[scen] = cleanedReturns;
+      } else {
+        delete nextScenarioReturns[scen];
+      }
+      const nextScenarioInflation = { ...currentSim.scenarioInflation };
+      if (Math.abs(infVal - DEFAULT_SCENARIO_INFLATION[scen]) > 0.001) {
+        nextScenarioInflation[scen] = infVal;
+      } else {
+        delete nextScenarioInflation[scen];
+      }
+      return {
+        ...prev,
+        settings: {
+          ...prev.settings,
+          simulator: {
+            ...currentSim,
+            scenarioReturns: nextScenarioReturns,
+            scenarioInflation: nextScenarioInflation,
+          },
+        },
+      };
+    });
+    setScenarioSaveNotice(`Perubahan skenario "${SCENARIOS[scen].label}" tersimpan.`);
   };
 
   const handleCagrOverrideForScenario = (scen: ScenarioId, key: string, val: string) => {
@@ -1187,7 +1568,7 @@ export function SimulatorPage() {
         [key]: val === "" ? undefined : Number(val)
       }
     }));
-    setActivePreset("");
+    setScenarioSaveNotice("");
   };
 
   // Computations using Dynamic compounding DCA Year-by-Year simulator
@@ -1278,7 +1659,7 @@ export function SimulatorPage() {
     if (!isChartMaximized) return null;
     const length = maximizedHorizon + 1;
     const ser: Record<string, { year: number; value: number }[]> = {};
-    PRESETS.forEach((p) => {
+    allPresets.forEach((p) => {
       const w = { ...emptyWeights(), ...p.weights } as WeightMap;
       ser[p.id] = calcSeries(w, scenario, crisisOnsetYear, {}, length, btcScenario);
     });
@@ -1287,12 +1668,12 @@ export function SimulatorPage() {
 
     const chart = Array.from({ length }, (_, i) => {
       const row: Record<string, number> = { year: i };
-      PRESETS.forEach((p) => { row[p.id] = ser[p.id][i].value; });
+      allPresets.forEach((p) => { row[p.id] = ser[p.id][i].value; });
       row.custom = customSer[i].value;
       return row;
     });
     return chart;
-  }, [weights, scenario, crisisOnsetYear, activeCustomReturns, maximizedHorizon, isChartMaximized, btcScenario]);
+  }, [allPresets, weights, scenario, crisisOnsetYear, activeCustomReturns, maximizedHorizon, isChartMaximized, btcScenario]);
 
   const handleExportCsv = () => {
     const headers = ["Tahun", "Nominal Proyeksi (Rp)", "Nilai Riil (Rp)", "Total Modal Masuk (Rp)"];
@@ -1386,7 +1767,7 @@ export function SimulatorPage() {
   const presetChartData = useMemo(() => {
     const ser: Record<string, { year: number; value: number }[]> = {};
     const mets: Record<string, ReturnType<typeof getMetrics>> = {};
-    PRESETS.forEach((p) => {
+    allPresets.forEach((p) => {
       const w = { ...emptyWeights(), ...p.weights } as WeightMap;
       ser[p.id] = calcSeries(w, scenario, crisisOnsetYear, {}, 21, btcScenario);
       mets[p.id] = getMetrics(ser[p.id]);
@@ -1397,12 +1778,12 @@ export function SimulatorPage() {
 
     const chart = Array.from({ length: 21 }, (_, i) => {
       const row: Record<string, number> = { year: i };
-      PRESETS.forEach((p) => { row[p.id] = ser[p.id][i].value; });
+      allPresets.forEach((p) => { row[p.id] = ser[p.id][i].value; });
       row.custom = customSer[i].value;
       return row;
     });
     return { chart, metrics: mets, customMetrics: customMets };
-  }, [weights, scenario, crisisOnsetYear, activeCustomReturns, btcScenario]);
+  }, [allPresets, weights, scenario, crisisOnsetYear, activeCustomReturns, btcScenario]);
 
   // FIRE absolute chart data in Rupiah or Multiplier
   const projectionChartData = useMemo(() => {
@@ -1442,7 +1823,7 @@ export function SimulatorPage() {
         metrics: presetChartData.customMetrics
       });
     }
-    PRESETS.forEach(p => {
+    allPresets.forEach(p => {
       rows.push({
         id: p.id,
         label: p.label,
@@ -1453,7 +1834,7 @@ export function SimulatorPage() {
       });
     });
     return rows;
-  }, [isValid, weights, presetChartData]);
+  }, [isValid, weights, presetChartData, allPresets]);
 
   return (
     <div className="py-2">
@@ -1474,6 +1855,54 @@ export function SimulatorPage() {
           <div className="grid gap-6 xl:grid-cols-[1.05fr_1fr]">
             {/* ══ LEFT COLUMN (INPUTS) ══ */}
             <div className="space-y-4">
+              {/* 0. Tarik Data Snapshot (Hanya jika login) */}
+              {isLoggedIn && (
+                <Panel
+                  title="Tarik Data Snapshot"
+                  subtitle="Isi modal awal & alokasi aset otomatis dari snapshot portofolio Anda"
+                >
+                  {sortedSnapshots.length > 0 ? (
+                    <div className="space-y-2.5">
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                        <select
+                          value={selectedSnapshotId}
+                          onChange={(e) => {
+                            setSelectedSnapshotId(e.target.value);
+                            setSnapshotStatus("");
+                          }}
+                          className="w-full rounded-lg border border-white/10 bg-[#0a0c11] px-3 py-2 text-xs text-white outline-none focus:border-amber-400"
+                        >
+                          {sortedSnapshots.map((snap) => (
+                            <option key={snap.id} value={snap.id}>
+                              {snap.date} — {fmtCurrency(snap.totalValue / 1_000_000)}
+                              {snap.notes ? ` (${snap.notes})` : ""}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={handlePullFromSnapshot}
+                          className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 cursor-pointer"
+                        >
+                          <Database className="h-3.5 w-3.5" />
+                          Tarik Data
+                        </button>
+                      </div>
+                      {snapshotStatus && (
+                        <p className="flex items-center gap-1.5 text-[11px] text-emerald-300">
+                          <Check className="h-3.5 w-3.5 shrink-0" />
+                          <span>{snapshotStatus}</span>
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-zinc-500">
+                      Belum ada snapshot tersimpan. Buat snapshot di menu Snapshots untuk menarik data ke simulator.
+                    </p>
+                  )}
+                </Panel>
+              )}
+
               {/* 1. Modal & tabungan */}
               <Panel title="Modal & tabungan">
                 <div className="grid gap-4">
@@ -1514,6 +1943,18 @@ export function SimulatorPage() {
               {/* 3. Skenario Ekonomi */}
               <Panel
                 title="Skenario Ekonomi"
+                headerAction={
+                  isLoggedIn && isScenarioDirty(scenario) ? (
+                    <button
+                      type="button"
+                      onClick={() => handleSaveScenarioEdits(scenario)}
+                      className="inline-flex items-center gap-1 rounded-md bg-emerald-500/20 border border-emerald-400/30 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/30 transition cursor-pointer"
+                    >
+                      <Save className="h-3 w-3" />
+                      Simpan Skenario
+                    </button>
+                  ) : undefined
+                }
               >
                 <div className="space-y-3">
                   {/* Group labels */}
@@ -1527,6 +1968,7 @@ export function SimulatorPage() {
                         <div className="grid gap-1.5 sm:grid-cols-2">
                           {groupScenarios.map(([id, s]) => {
                             const isSelected = scenario === id;
+                            const isModified = hasSavedScenarioOverride(id) || isScenarioDirty(id);
                             return (
                               <button
                                 key={id}
@@ -1541,6 +1983,11 @@ export function SimulatorPage() {
                                   <div className="flex items-center gap-1.5 font-semibold text-xs text-white min-w-0">
                                     <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full" style={{ background: s.color }} />
                                     <span className="truncate">{s.label}</span>
+                                    {isModified && (
+                                      <span className="shrink-0 rounded bg-amber-500/20 px-1 py-0.2 text-[8px] font-medium text-amber-300">
+                                        Diedit
+                                      </span>
+                                    )}
                                   </div>
                                   <div className="flex items-center gap-1.5">
                                     <span className="text-[8px] text-zinc-600 truncate max-w-[60px]">{s.source}</span>
@@ -1640,41 +2087,240 @@ export function SimulatorPage() {
               {/* 4. Preset Portofolio */}
               <Panel
                 title="Preset Portofolio"
+                subtitle="Pilih preset lalu sesuaikan komposisi aset secara langsung"
+                headerAction={
+                  <button
+                    type="button"
+                    onClick={() => setIsWeightsModalOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:bg-white/10 hover:text-white transition cursor-pointer"
+                  >
+                    <SlidersHorizontal className="h-3 w-3" />
+                    Semua Aset
+                  </button>
+                }
               >
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {PRESETS.map((p) => {
-                    const isSelected = activePreset === p.id;
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => applyPreset(p)}
-                        className={`rounded-lg border p-2.5 text-left text-xs transition-all relative group ${isSelected
-                          ? "border-amber-400/60 bg-amber-400/10 text-white"
-                          : "border-white/10 bg-white/5 text-zinc-400 hover:border-amber-400/40 hover:bg-white/[0.04]"
-                          }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span className="h-2 w-2 flex-shrink-0 rounded-sm" style={{ background: p.color }} />
-                            <span className="font-semibold text-white truncate">{p.label.split(" - ")[0].trim()}</span>
+                <div className="space-y-4">
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {allPresets.map((p) => {
+                      const isSelected = editingPresetId === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => applyPreset(p)}
+                          className={`rounded-lg border p-2.5 text-left text-xs transition-all relative group ${isSelected
+                            ? "border-amber-400/60 bg-amber-400/10 text-white"
+                            : "border-white/10 bg-white/5 text-zinc-400 hover:border-amber-400/40 hover:bg-white/[0.04]"
+                            }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="h-2 w-2 flex-shrink-0 rounded-sm" style={{ background: p.color }} />
+                              <span className="font-semibold text-white truncate">{p.label.split(" - ")[0].trim()}</span>
+                              {p.isCustom && (
+                                <span className="shrink-0 rounded bg-sky-500/20 px-1 text-[8px] font-medium text-sky-300">Kustom</span>
+                              )}
+                              {!p.isCustom && p.isCustomized && (
+                                <span className="shrink-0 rounded bg-amber-500/20 px-1 text-[8px] font-medium text-amber-300">Diedit</span>
+                              )}
+                            </div>
+                            {isLoggedIn && p.isCustom && (
+                              <span
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDeleteCustomPreset(p.id);
+                                }}
+                                className="rounded p-1 text-zinc-500 hover:bg-rose-500/20 hover:text-rose-300 transition-colors cursor-pointer"
+                                title="Hapus Preset Kustom"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </span>
+                            )}
                           </div>
-                          <span
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              applyPreset(p);
-                              setIsWeightsModalOpen(true);
-                            }}
-                            className="rounded p-1 text-zinc-500 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
-                            title="Edit Bobot Preset Ini"
+                          <p className="mt-0.5 pl-4 text-[10px] text-zinc-500 leading-normal line-clamp-1">{p.desc}</p>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Simplified Inline Asset Composition Editor */}
+                  <div className="rounded-xl border border-white/10 bg-[#0a0c11]/80 p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-white">Komposisi Aset Aktif</span>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="rounded-full px-2.5 py-0.5 text-[11px] font-mono font-bold"
+                          style={{
+                            background: isValid ? "rgba(52,211,153,0.12)" : "rgba(239,68,68,0.12)",
+                            color: isValid ? "#34D399" : "#FCA5A5",
+                          }}
+                        >
+                          Total: {Math.round(total * 10) / 10}%
+                        </span>
+                        {!isValid && total > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleNormalize}
+                            className="rounded-md border border-rose-400/30 bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-200 hover:bg-rose-500/25 transition cursor-pointer"
                           >
-                            <Pencil className="h-2.5 w-2.5" />
-                          </span>
+                            Normalkan 100%
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      {ASSETS.filter((a) => (weights[a.key] || 0) > 0).map((asset) => {
+                        const val = weights[asset.key] || 0;
+                        return (
+                          <div key={asset.key} className="rounded-lg border border-white/5 bg-white/[0.03] px-3 py-2 space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="h-2 w-2 rounded-full shrink-0" style={{ background: asset.color }} />
+                                <span className="text-xs font-medium text-white truncate">{asset.label}</span>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max="100"
+                                  value={val}
+                                  onChange={(e) => setW(asset.key, e.target.value)}
+                                  className="w-14 rounded border border-white/10 bg-[#0a0c11] px-2 py-1 text-right text-xs font-mono text-white outline-none focus:border-amber-400"
+                                />
+                                <span className="text-xs text-zinc-500">%</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setW(asset.key, "0")}
+                                  className="rounded p-1 text-zinc-500 hover:bg-white/10 hover:text-rose-300 transition cursor-pointer"
+                                  title={`Hapus ${asset.label}`}
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </div>
+                            </div>
+                            <input
+                              type="range"
+                              min="0"
+                              max="100"
+                              value={val}
+                              onChange={(e) => setW(asset.key, e.target.value)}
+                              className="w-full accent-amber-500 h-1 rounded-full bg-white/10 cursor-pointer"
+                            />
+                          </div>
+                        );
+                      })}
+                      {ASSETS.every((a) => (weights[a.key] || 0) === 0) && (
+                        <p className="text-xs text-zinc-500 py-2 text-center">Belum ada aset dipilih. Tambahkan aset di bawah.</p>
+                      )}
+                    </div>
+
+                    {/* Add asset dropdown */}
+                    {ASSETS.some((a) => (weights[a.key] || 0) === 0) && (
+                      <div className="pt-1">
+                        <select
+                          value=""
+                          onChange={(e) => {
+                            const key = e.target.value;
+                            if (!key) return;
+                            const remaining = Math.max(5, Math.min(25, Math.round(100 - total)));
+                            setW(key, String(remaining));
+                          }}
+                          className="w-full rounded-lg border border-dashed border-white/15 bg-white/[0.02] px-3 py-2 text-xs text-zinc-300 outline-none focus:border-amber-400 cursor-pointer"
+                        >
+                          <option value="">+ Tambah aset ke portofolio...</option>
+                          {assetGroups.map((grp) => {
+                            const available = ASSETS.filter((a) => a.group === grp && (weights[a.key] || 0) === 0);
+                            if (available.length === 0) return null;
+                            return (
+                              <optgroup key={grp} label={grp} className="bg-zinc-900 text-zinc-200">
+                                {available.map((a) => (
+                                  <option key={a.key} value={a.key}>
+                                    {a.label} ({a.sublabel})
+                                  </option>
+                                ))}
+                              </optgroup>
+                            );
+                          })}
+                        </select>
+                      </div>
+                    )}
+
+                    {/* Save preset actions (only when logged in) */}
+                    {isLoggedIn && (
+                      <div className="border-t border-white/10 pt-3 space-y-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {editingPresetObj && isPresetDirty && (
+                            <button
+                              type="button"
+                              onClick={handleSavePresetEdits}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 transition cursor-pointer"
+                            >
+                              <Save className="h-3.5 w-3.5" />
+                              Simpan ke {editingPresetObj.label.split(" - ")[0].trim()}
+                            </button>
+                          )}
+                          {editingPresetObj?.isCustomized && !editingPresetObj.isCustom && (
+                            <button
+                              type="button"
+                              onClick={() => handleResetPresetOverride(editingPresetObj.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-white/10 transition cursor-pointer"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              Reset Default
+                            </button>
+                          )}
+                          {!isCreatingPreset && (
+                            <button
+                              type="button"
+                              onClick={() => setIsCreatingPreset(true)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-amber-400/30 bg-amber-400/10 px-2.5 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-400/20 transition cursor-pointer"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                              Simpan Preset Baru
+                            </button>
+                          )}
                         </div>
-                        <p className="mt-0.5 pl-4 text-[10px] text-zinc-500 leading-normal line-clamp-1">{p.desc}</p>
-                      </button>
-                    );
-                  })}
+
+                        {isCreatingPreset && (
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              placeholder="Nama preset baru..."
+                              value={newPresetName}
+                              onChange={(e) => setNewPresetName(e.target.value)}
+                              className="w-full rounded-lg border border-white/10 bg-[#0a0c11] px-3 py-1.5 text-xs text-white outline-none focus:border-amber-400"
+                            />
+                            <button
+                              type="button"
+                              onClick={handleSaveAsNewPreset}
+                              disabled={!newPresetName.trim()}
+                              className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-40 transition cursor-pointer"
+                            >
+                              Simpan
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsCreatingPreset(false);
+                                setNewPresetName("");
+                              }}
+                              className="rounded-lg border border-white/10 px-2.5 py-1.5 text-xs text-zinc-400 hover:text-white transition cursor-pointer"
+                            >
+                              Batal
+                            </button>
+                          </div>
+                        )}
+
+                        {presetSaveNotice && (
+                          <p className="flex items-center gap-1.5 text-[11px] text-emerald-300">
+                            <Check className="h-3.5 w-3.5 shrink-0" />
+                            <span>{presetSaveNotice}</span>
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </Panel>
 
@@ -1967,7 +2613,7 @@ export function SimulatorPage() {
                                     color = "#f43f5e";
                                     isCurrentActive = activePreset === "";
                                   } else {
-                                    const preset = PRESETS.find((pr) => pr.id === p.dataKey);
+                                    const preset = allPresets.find((pr) => pr.id === p.dataKey);
                                     if (preset) {
                                       label = preset.label.split(" - ")[0].trim();
                                       color = preset.color;
@@ -2000,10 +2646,10 @@ export function SimulatorPage() {
                           wrapperStyle={{ fontSize: 11, paddingTop: 4 }}
                           formatter={(v: string) => {
                             if (v === "custom") return "⚙️ Custom Portfolio (Anda)";
-                            return PRESETS.find((p) => p.id === v)?.label.split(" - ")[0].trim() ?? v;
+                            return allPresets.find((p) => p.id === v)?.label.split(" - ")[0].trim() ?? v;
                           }}
                         />
-                        {PRESETS.map((p) => (
+                        {allPresets.map((p) => (
                           <Line
                             key={p.id}
                             type="monotone"
@@ -2065,7 +2711,7 @@ export function SimulatorPage() {
                                 if (isCustomRow) {
                                   setActivePreset("");
                                 } else {
-                                  const p = PRESETS.find(pr => pr.id === row.id);
+                                  const p = allPresets.find(pr => pr.id === row.id);
                                   if (p) applyPreset(p);
                                 }
                               }}
@@ -2311,7 +2957,17 @@ export function SimulatorPage() {
             ))}
           </div>
 
-          <div className="border-t border-white/5 pt-3 flex justify-end">
+          <div className="border-t border-white/5 pt-3 flex items-center justify-between gap-2">
+            {isLoggedIn && editingPresetObj && isPresetDirty ? (
+              <button
+                type="button"
+                onClick={handleSavePresetEdits}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition-colors cursor-pointer"
+              >
+                <Save className="h-3.5 w-3.5" />
+                Simpan ke {editingPresetObj.label.split(" - ")[0].trim()}
+              </button>
+            ) : <div />}
             <button
               type="button"
               onClick={() => setIsWeightsModalOpen(false)}
@@ -2357,6 +3013,7 @@ export function SimulatorPage() {
                           ...prev,
                           [selectedScenarioForEdit]: val
                         }));
+                        setScenarioSaveNotice("");
                       }}
                       className="w-16 rounded border border-white/10 bg-[#0a0c11] px-2 py-1 text-right text-xs font-mono text-white outline-none focus:border-amber-400"
                     />
@@ -2447,26 +3104,50 @@ export function SimulatorPage() {
             })}
           </div>
 
-          <div className="border-t border-white/5 pt-3 flex items-center justify-between">
-            {Object.values(customReturns[selectedScenarioForEdit] || {}).some((v) => v !== undefined) ? (
+          {scenarioSaveNotice && (
+            <p className="flex items-center gap-1.5 text-[11px] text-emerald-300">
+              <Check className="h-3.5 w-3.5 shrink-0" />
+              <span>{scenarioSaveNotice}</span>
+            </p>
+          )}
+
+          <div className="border-t border-white/5 pt-3 flex flex-wrap items-center justify-between gap-2">
+            {(Object.values(customReturns[selectedScenarioForEdit] || {}).some((v) => v !== undefined) ||
+              Math.abs((scenarioInflation[selectedScenarioForEdit] ?? DEFAULT_SCENARIO_INFLATION[selectedScenarioForEdit]) - DEFAULT_SCENARIO_INFLATION[selectedScenarioForEdit]) > 0.001) ? (
               <button
                 type="button"
                 onClick={() => {
                   setCustomReturns(prev => ({ ...prev, [selectedScenarioForEdit]: {} }));
-                  setActivePreset("");
+                  setScenarioInflation(prev => ({
+                    ...prev,
+                    [selectedScenarioForEdit]: DEFAULT_SCENARIO_INFLATION[selectedScenarioForEdit],
+                  }));
+                  setScenarioSaveNotice("");
                 }}
                 className="text-[11px] text-red-400 hover:text-red-300 font-semibold cursor-pointer"
               >
                 Reset override skenario ini
               </button>
             ) : <div />}
-            <button
-              type="button"
-              onClick={() => setIsReturnsModalOpen(false)}
-              className="rounded-lg bg-amber-500 hover:bg-amber-600 px-4 py-2 text-xs font-semibold text-zinc-950 transition-colors cursor-pointer"
-            >
-              Selesai
-            </button>
+            <div className="flex items-center gap-2">
+              {isLoggedIn && isScenarioDirty(selectedScenarioForEdit) && (
+                <button
+                  type="button"
+                  onClick={() => handleSaveScenarioEdits(selectedScenarioForEdit)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition-colors cursor-pointer"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  Simpan Perubahan
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setIsReturnsModalOpen(false)}
+                className="rounded-lg bg-amber-500 hover:bg-amber-600 px-4 py-2 text-xs font-semibold text-zinc-950 transition-colors cursor-pointer"
+              >
+                Selesai
+              </button>
+            </div>
           </div>
         </div>
       </Modal>
@@ -2742,7 +3423,7 @@ export function SimulatorPage() {
                                       color = "#f43f5e";
                                       isCurrentActive = activePreset === "";
                                     } else {
-                                      const preset = PRESETS.find((pr) => pr.id === p.dataKey);
+                                      const preset = allPresets.find((pr) => pr.id === p.dataKey);
                                       if (preset) {
                                         label = preset.label.split(" - ")[0].trim();
                                         color = preset.color;
@@ -2775,10 +3456,10 @@ export function SimulatorPage() {
                             wrapperStyle={{ fontSize: 11, paddingTop: 4 }}
                             formatter={(v: string) => {
                               if (v === "custom") return "⚙️ Custom Portfolio (Anda)";
-                              return PRESETS.find((p) => p.id === v)?.label.split(" - ")[0].trim() ?? v;
+                              return allPresets.find((p) => p.id === v)?.label.split(" - ")[0].trim() ?? v;
                             }}
                           />
-                          {PRESETS.map((p) => (
+                          {allPresets.map((p) => (
                             <Line
                               key={p.id}
                               type="monotone"
@@ -2884,7 +3565,7 @@ export function SimulatorPage() {
                 <div className="rounded-xl border border-white/5 bg-white/5 p-4 space-y-3">
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">Preset Portofolio</h4>
                   <div className="grid gap-1.5 grid-cols-2">
-                    {PRESETS.map((p) => {
+                    {allPresets.map((p) => {
                       const isSelected = activePreset === p.id;
                       return (
                         <button

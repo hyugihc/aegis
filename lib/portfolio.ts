@@ -152,6 +152,74 @@ export type PortfolioCashflowPoint = {
   monthlyValue: number;
 };
 
+export type SimulatorPresetConfig = {
+  id: string;
+  label: string;
+  desc?: string;
+  color?: string;
+  weights: Record<string, number>;
+};
+
+export type SimulatorSettings = {
+  presetOverrides: Record<string, Record<string, number>>;
+  customPresets: SimulatorPresetConfig[];
+  scenarioReturns: Record<string, Record<string, number>>;
+  scenarioInflation: Record<string, number>;
+};
+
+export const emptySimulatorSettings = (): SimulatorSettings => ({
+  presetOverrides: {},
+  customPresets: [],
+  scenarioReturns: {},
+  scenarioInflation: {},
+});
+
+function cleanNumericRecord(raw: unknown): Record<string, number> {
+  if (!raw || typeof raw !== "object") return {};
+  const out: Record<string, number> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const num = Number(value);
+    if (Number.isFinite(num)) {
+      out[key] = num;
+    }
+  }
+  return out;
+}
+
+function cleanNestedNumericRecord(raw: unknown): Record<string, Record<string, number>> {
+  if (!raw || typeof raw !== "object") return {};
+  const out: Record<string, Record<string, number>> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const cleaned = cleanNumericRecord(value);
+    if (Object.keys(cleaned).length > 0) {
+      out[key] = cleaned;
+    }
+  }
+  return out;
+}
+
+export function normalizeSimulatorSettings(raw: unknown): SimulatorSettings {
+  const input = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const customPresetsRaw = Array.isArray(input.customPresets) ? input.customPresets : [];
+  const customPresets: SimulatorPresetConfig[] = customPresetsRaw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+    .map((item) => ({
+      id: String(item.id ?? "").trim(),
+      label: String(item.label ?? "").trim(),
+      desc: item.desc ? String(item.desc) : undefined,
+      color: item.color ? String(item.color) : undefined,
+      weights: cleanNumericRecord(item.weights),
+    }))
+    .filter((item) => item.id && item.label);
+
+  return {
+    presetOverrides: cleanNestedNumericRecord(input.presetOverrides),
+    customPresets,
+    scenarioReturns: cleanNestedNumericRecord(input.scenarioReturns),
+    scenarioInflation: cleanNumericRecord(input.scenarioInflation),
+  };
+}
+
 export type PortfolioData = {
   profile: {
     displayName: string;
@@ -186,6 +254,7 @@ export type PortfolioData = {
       enabled: boolean;
       apiKey: string;
     };
+    simulator?: SimulatorSettings;
   };
   shareTokens: Array<{
     token: string;
@@ -263,6 +332,7 @@ export const emptyPortfolio = (): PortfolioData => ({
       enabled: true,
       apiKey: "",
     },
+    simulator: emptySimulatorSettings(),
   },
   shareTokens: [],
   holdings: [],
@@ -517,6 +587,7 @@ export function normalizePortfolioData(data: PortfolioData): PortfolioData {
       holdingLabels: Array.isArray(data.settings?.holdingLabels)
         ? data.settings.holdingLabels.map((l) => ({ id: String(l.id), name: String(l.name) }))
         : defaults.settings.holdingLabels,
+      simulator: normalizeSimulatorSettings(data.settings?.simulator),
     },
     shareTokens: (data.shareTokens ?? []).map((token) => ({
       token: String(token.token ?? ""),

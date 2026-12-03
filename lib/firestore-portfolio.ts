@@ -23,7 +23,7 @@ import type {
   MasterKey,
   PortfolioData,
 } from "@/lib/portfolio";
-import { emptyPortfolio, getHoldingLabels, normalizePortfolioData } from "@/lib/portfolio";
+import { emptyPortfolio, getHoldingLabels, normalizePortfolioData, normalizeSimulatorSettings } from "@/lib/portfolio";
 import { getSecureCredentials, saveSecureCredentials } from "@/lib/firebase-functions";
 
 const USER_COLLECTION = "users";
@@ -282,6 +282,7 @@ export async function loadPortfolioFromFirestore(userId: string, fallbackUid?: s
         enabled: Boolean(settings.mcp?.enabled ?? true),
         apiKey: String(settings.mcp?.apiKey ?? ""),
       },
+      simulator: normalizeSimulatorSettings(settings.simulator),
     };
 
     if (

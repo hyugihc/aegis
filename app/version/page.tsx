@@ -1,3 +1,5 @@
+"use client";
+
 import { Card } from "@/components/ui/card";
 import {
   appChangelog,
@@ -5,6 +7,7 @@ import {
   appRoadmap,
   codeNameThemes,
 } from "@/components/aegis/constants";
+import { usePortfolioContext } from "@/context/portfolio-context";
 import Link from "next/link";
 import {
   Flame,
@@ -18,6 +21,7 @@ import {
 } from "lucide-react";
 
 export default function VersionPage() {
+  const { user } = usePortfolioContext();
   const currentRelease = appChangelog[0];
   const currentTheme = codeNameThemes[appRelease.codeName] || codeNameThemes.Ember;
 
@@ -45,11 +49,11 @@ export default function VersionPage() {
         <div>
           <div className="flex items-center gap-2">
             <Link
-              href="/dashboard"
+              href={user ? "/dashboard" : "/"}
               className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 text-xs text-zinc-400 transition hover:border-white/20 hover:text-white"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              <span>Kembali ke Dashboard</span>
+              <span>{user ? "Kembali ke Dashboard" : "Kembali ke Halaman Login"}</span>
             </Link>
           </div>
           <h1 className="mt-3 text-3xl font-extrabold tracking-tight text-white sm:text-4xl">

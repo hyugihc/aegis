@@ -171,6 +171,16 @@ export type SimulatorFireConfig = {
   withdrawalRate: number;
 };
 
+export type SimulatorRebalanceMode = "annual" | "threshold" | "none";
+export type SimulatorFxMode = "flat" | "historical" | "high_dep" | "crisis_fx";
+
+export type SimulatorMilestoneConfig = {
+  id: string;
+  year: number;
+  amount: number;
+  label: string;
+};
+
 export type SimulatorSettings = {
   presetOverrides: Record<string, Record<string, number>>;
   customPresets: SimulatorPresetConfig[];
@@ -178,6 +188,9 @@ export type SimulatorSettings = {
   scenarioInflation: Record<string, number>;
   capital?: SimulatorCapitalConfig;
   fire?: SimulatorFireConfig;
+  rebalanceMode?: SimulatorRebalanceMode;
+  fxMode?: SimulatorFxMode;
+  milestones?: SimulatorMilestoneConfig[];
 };
 
 export const emptySimulatorSettings = (): SimulatorSettings => ({
@@ -249,6 +262,31 @@ export function normalizeSimulatorSettings(raw: unknown): SimulatorSettings {
         }
       : undefined;
 
+  const rebalanceModeRaw = String(input.rebalanceMode ?? "");
+  const rebalanceMode: SimulatorRebalanceMode | undefined =
+    rebalanceModeRaw === "annual" || rebalanceModeRaw === "threshold" || rebalanceModeRaw === "none"
+      ? rebalanceModeRaw
+      : undefined;
+
+  const fxModeRaw = String(input.fxMode ?? "");
+  const fxMode: SimulatorFxMode | undefined =
+    fxModeRaw === "flat" || fxModeRaw === "historical" || fxModeRaw === "high_dep" || fxModeRaw === "crisis_fx"
+      ? fxModeRaw
+      : undefined;
+
+  const milestonesRaw = Array.isArray(input.milestones) ? input.milestones : null;
+  const milestones: SimulatorMilestoneConfig[] | undefined = milestonesRaw
+    ? milestonesRaw
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+        .map((item) => ({
+          id: String(item.id ?? "").trim(),
+          year: Math.max(1, Math.min(50, Math.round(Number(item.year ?? 1)))),
+          amount: Number(item.amount ?? 0),
+          label: String(item.label ?? "").trim(),
+        }))
+        .filter((item) => item.id && Number.isFinite(item.amount) && item.amount !== 0)
+    : undefined;
+
   return {
     presetOverrides: cleanNestedNumericRecord(input.presetOverrides),
     customPresets,
@@ -256,6 +294,9 @@ export function normalizeSimulatorSettings(raw: unknown): SimulatorSettings {
     scenarioInflation: cleanNumericRecord(input.scenarioInflation),
     ...(capital ? { capital } : {}),
     ...(fire ? { fire } : {}),
+    ...(rebalanceMode ? { rebalanceMode } : {}),
+    ...(fxMode ? { fxMode } : {}),
+    ...(milestones && milestones.length > 0 ? { milestones } : {}),
   };
 }
 

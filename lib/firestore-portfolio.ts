@@ -1,12 +1,15 @@
 import {
   collection,
   doc,
+  DocumentReference,
+  FieldValue,
   getDoc,
   getDocs,
   orderBy,
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   writeBatch,
   type DocumentData,
   type WriteBatch,
@@ -71,6 +74,9 @@ function cleanRecordValue(val: any): any {
     return val.map(cleanRecordValue);
   }
   if (val !== null && typeof val === "object") {
+    if (val instanceof FieldValue || val instanceof Timestamp || val instanceof DocumentReference) {
+      return val;
+    }
     const constructorName = val.constructor?.name;
     if (constructorName === "FieldValue" || constructorName === "Timestamp" || constructorName === "DocumentReference") {
       return val;
@@ -309,6 +315,14 @@ export async function loadPortfolioFromFirestore(userId: string, fallbackUid?: s
         console.warn("Secure credentials unavailable:", error instanceof Error ? error.message : error);
       }
     }
+
+    const loadedPriceCreds = priceCredsPayload(data.settings.priceServices);
+    if (Object.values(loadedPriceCreds).some((val) => val && val !== "[SECURE]")) {
+      lastSavedPriceCreds.set(userId, JSON.stringify(loadedPriceCreds));
+    }
+    if (data.settings.ai.apiKey && data.settings.ai.apiKey !== "[SECURE]") {
+      lastSavedAiCreds.set(userId, data.settings.ai.apiKey);
+    }
   }
 
   const holdingLabels = getHoldingLabels(data.settings);
@@ -387,7 +401,51 @@ export async function loadPortfolioFromFirestore(userId: string, fallbackUid?: s
   return { data: normalizePortfolioData(data), exists: true };
 }
 
-function prepareProfilePayload(normalizedData: PortfolioData) {
+const lastSavedPriceCreds = new Map<string, string>();
+const lastSavedAiCreds = new Map<string, string>();
+
+function priceCredsPayload(settings: PortfolioData["settings"]["priceServices"]) {
+  return {
+    alphaVantageApiKey: settings.alphaVantageApiKey,
+    finnhubApiKey: settings.finnhubApiKey,
+    metalsDevApiKey: settings.metalsDevApiKey,
+    coinGeckoApiKey: settings.coinGeckoApiKey,
+    coinMarketCapApiKey: settings.coinMarketCapApiKey,
+  };
+}
+
+function diffFlatCollectionOps<T>(
+  userId: string,
+  collectionName: string,
+  prevItems: T[],
+  nextItems: T[],
+  getId: (item: T) => string,
+  toDoc: (item: T) => Record<string, unknown>,
+  writeOps: Array<(batch: WriteBatch) => void>,
+) {
+  if (JSON.stringify(prevItems) === JSON.stringify(nextItems)) return;
+
+  const prevMap = new Map<string, T>();
+  prevItems.forEach((item) => prevMap.set(getId(item), item));
+
+  const nextMap = new Map<string, T>();
+  nextItems.forEach((item) => nextMap.set(getId(item), item));
+
+  prevMap.forEach((_item, id) => {
+    if (!nextMap.has(id)) {
+      writeOps.push((batch) => batch.delete(userDocument(userId, collectionName, id)));
+    }
+  });
+
+  nextMap.forEach((item, id) => {
+    const prevItem = prevMap.get(id);
+    if (!prevItem || JSON.stringify(prevItem) !== JSON.stringify(item)) {
+      writeOps.push((batch) => batch.set(userDocument(userId, collectionName, id), toDoc(item)));
+    }
+  });
+}
+
+function prepareProfilePayload(userId: string, normalizedData: PortfolioData) {
   const secureSettings = {
     ...normalizedData.settings,
     priceServices: {
@@ -404,46 +462,216 @@ function prepareProfilePayload(normalizedData: PortfolioData) {
     },
   };
 
-  if (
-    (normalizedData.settings.priceServices.alphaVantageApiKey && normalizedData.settings.priceServices.alphaVantageApiKey !== "[SECURE]") ||
-    (normalizedData.settings.priceServices.finnhubApiKey && normalizedData.settings.priceServices.finnhubApiKey !== "[SECURE]") ||
-    (normalizedData.settings.priceServices.metalsDevApiKey && normalizedData.settings.priceServices.metalsDevApiKey !== "[SECURE]") ||
-    (normalizedData.settings.priceServices.coinGeckoApiKey && normalizedData.settings.priceServices.coinGeckoApiKey !== "[SECURE]") ||
-    (normalizedData.settings.priceServices.coinMarketCapApiKey && normalizedData.settings.priceServices.coinMarketCapApiKey !== "[SECURE]")
-  ) {
-    saveSecureCredentials("price_service", "main", {
-      alphaVantageApiKey: normalizedData.settings.priceServices.alphaVantageApiKey,
-      finnhubApiKey: normalizedData.settings.priceServices.finnhubApiKey,
-      metalsDevApiKey: normalizedData.settings.priceServices.metalsDevApiKey,
-      coinGeckoApiKey: normalizedData.settings.priceServices.coinGeckoApiKey,
-      coinMarketCapApiKey: normalizedData.settings.priceServices.coinMarketCapApiKey,
-    }).catch((err) => console.error("Failed to save secure credentials:", err));
+  const priceCreds = priceCredsPayload(normalizedData.settings.priceServices);
+  const hasRealPriceCreds = Object.values(priceCreds).some((val) => val && val !== "[SECURE]");
+  const serializedPriceCreds = JSON.stringify(priceCreds);
+  if (hasRealPriceCreds && lastSavedPriceCreds.get(userId) !== serializedPriceCreds) {
+    lastSavedPriceCreds.set(userId, serializedPriceCreds);
+    saveSecureCredentials("price_service", "main", priceCreds).catch((err) => {
+      lastSavedPriceCreds.delete(userId);
+      console.warn("Secure price credentials save skipped:", err instanceof Error ? err.message : err);
+    });
   }
 
-  if (normalizedData.settings.ai.apiKey && normalizedData.settings.ai.apiKey !== "[SECURE]") {
-    saveSecureCredentials("ai_service", "main", {
-      apiKey: normalizedData.settings.ai.apiKey,
-    }).catch((err) => console.error("Failed to save AI credentials:", err));
+  const aiApiKey = normalizedData.settings.ai.apiKey;
+  if (aiApiKey && aiApiKey !== "[SECURE]" && lastSavedAiCreds.get(userId) !== aiApiKey) {
+    lastSavedAiCreds.set(userId, aiApiKey);
+    saveSecureCredentials("ai_service", "main", { apiKey: aiApiKey }).catch((err) => {
+      lastSavedAiCreds.delete(userId);
+      console.warn("Secure AI credentials save skipped:", err instanceof Error ? err.message : err);
+    });
   }
 
-  return cleanRecordValue({
+  const cleaned = cleanRecordValue({
     ...normalizedData.profile,
     currency: "IDR",
     settings: secureSettings,
-    updatedAt: serverTimestamp(),
   });
+  cleaned.updatedAt = serverTimestamp();
+  return cleaned;
 }
 
 export async function saveProfileAndSettingsToFirestore(userId: string, data: PortfolioData) {
   const normalizedData = normalizePortfolioData(data);
-  const payload = prepareProfilePayload(normalizedData);
+  const payload = prepareProfilePayload(userId, normalizedData);
   await setDoc(userDocument(userId, PROFILE_COLLECTION, PROFILE_DOC), payload, { merge: true });
 }
 
-export async function savePortfolioToFirestore(userId: string, data: PortfolioData) {
+export async function savePortfolioToFirestore(userId: string, data: PortfolioData, previousData?: PortfolioData) {
   const normalizedData = normalizePortfolioData(data);
   const writeOps: Array<(batch: WriteBatch) => void> = [];
-  const profilePayload = prepareProfilePayload(normalizedData);
+
+  if (previousData) {
+    const normalizedPrev = normalizePortfolioData(previousData);
+
+    if (
+      JSON.stringify(normalizedPrev.profile) !== JSON.stringify(normalizedData.profile) ||
+      JSON.stringify(normalizedPrev.settings) !== JSON.stringify(normalizedData.settings)
+    ) {
+      const profilePayload = prepareProfilePayload(userId, normalizedData);
+      writeOps.push((batch) => {
+        batch.set(userDocument(userId, PROFILE_COLLECTION, PROFILE_DOC), profilePayload, { merge: true });
+      });
+    }
+
+    const prevLabels = getHoldingLabels(normalizedPrev.settings);
+    const nextLabels = getHoldingLabels(normalizedData.settings);
+    const allMasterKeys = Array.from(
+      new Set(["assets", "platforms", ...prevLabels.map((l) => l.id), ...nextLabels.map((l) => l.id)]),
+    );
+
+    allMasterKeys.forEach((key) => {
+      const colName = masterCollections[key] || `aegis_custom_${key}`;
+      diffFlatCollectionOps(
+        userId,
+        colName,
+        normalizedPrev.masters[key] || [],
+        normalizedData.masters[key] || [],
+        (item) => item.id,
+        (item) => cleanRecord(item),
+        writeOps,
+      );
+    });
+
+    diffFlatCollectionOps(
+      userId,
+      HOLDINGS_COLLECTION,
+      normalizedPrev.holdings,
+      normalizedData.holdings,
+      (item) => item.id,
+      (item) => cleanRecord(item),
+      writeOps,
+    );
+
+    if (JSON.stringify(normalizedPrev.snapshots) !== JSON.stringify(normalizedData.snapshots)) {
+      const prevSnapMap = new Map(normalizedPrev.snapshots.map((s) => [s.id, s]));
+      const nextSnapMap = new Map(normalizedData.snapshots.map((s) => [s.id, s]));
+
+      prevSnapMap.forEach((prevSnap, snapId) => {
+        if (!nextSnapMap.has(snapId)) {
+          prevSnap.lines.forEach((line) => {
+            writeOps.push((batch) =>
+              batch.delete(doc(userDocument(userId, SNAPSHOTS_COLLECTION, snapId), HOLDING_SNAPSHOTS_COLLECTION, line.holdingId)),
+            );
+          });
+          writeOps.push((batch) => batch.delete(userDocument(userId, SNAPSHOTS_COLLECTION, snapId)));
+        }
+      });
+
+      nextSnapMap.forEach((nextSnap, snapId) => {
+        const prevSnap = prevSnapMap.get(snapId);
+        if (
+          !prevSnap ||
+          prevSnap.date !== nextSnap.date ||
+          prevSnap.notes !== nextSnap.notes ||
+          prevSnap.totalValue !== nextSnap.totalValue
+        ) {
+          writeOps.push((batch) =>
+            batch.set(userDocument(userId, SNAPSHOTS_COLLECTION, snapId), {
+              id: nextSnap.id,
+              date: nextSnap.date,
+              notes: nextSnap.notes,
+              totalValue: nextSnap.totalValue,
+              updatedAt: serverTimestamp(),
+            }),
+          );
+        }
+
+        const prevLinesMap = new Map((prevSnap?.lines ?? []).map((l) => [l.holdingId, l]));
+        const nextLinesMap = new Map(nextSnap.lines.map((l) => [l.holdingId, l]));
+
+        prevLinesMap.forEach((_line, holdingId) => {
+          if (!nextLinesMap.has(holdingId)) {
+            writeOps.push((batch) =>
+              batch.delete(doc(userDocument(userId, SNAPSHOTS_COLLECTION, snapId), HOLDING_SNAPSHOTS_COLLECTION, holdingId)),
+            );
+          }
+        });
+
+        nextLinesMap.forEach((line, holdingId) => {
+          const prevLine = prevLinesMap.get(holdingId);
+          if (!prevLine || JSON.stringify(prevLine) !== JSON.stringify(line)) {
+            writeOps.push((batch) =>
+              batch.set(
+                doc(userDocument(userId, SNAPSHOTS_COLLECTION, snapId), HOLDING_SNAPSHOTS_COLLECTION, holdingId),
+                {
+                  ...line,
+                  updatedAt: serverTimestamp(),
+                },
+              ),
+            );
+          }
+        });
+      });
+    }
+
+    diffFlatCollectionOps(
+      userId,
+      AUTO_CONNECTIONS_COLLECTION,
+      normalizedPrev.autoPortfolio.connections,
+      normalizedData.autoPortfolio.connections,
+      (item) => item.id,
+      (item) => cleanRecord(item),
+      writeOps,
+    );
+
+    diffFlatCollectionOps(
+      userId,
+      AUTO_ASSETS_COLLECTION,
+      normalizedPrev.autoPortfolio.assets,
+      normalizedData.autoPortfolio.assets,
+      (item) => item.id,
+      (item) => cleanRecord(item),
+      writeOps,
+    );
+
+    diffFlatCollectionOps(
+      userId,
+      INCOME_SOURCES_COLLECTION,
+      normalizedPrev.cashflow.incomeSources,
+      normalizedData.cashflow.incomeSources,
+      (item) => item.id,
+      (item) => cleanRecord(item),
+      writeOps,
+    );
+
+    diffFlatCollectionOps(
+      userId,
+      EXPENSE_CATEGORIES_COLLECTION,
+      normalizedPrev.cashflow.expenseCategories,
+      normalizedData.cashflow.expenseCategories,
+      (item) => item.id,
+      (item) => cleanRecord(item),
+      writeOps,
+    );
+
+    diffFlatCollectionOps(
+      userId,
+      CASHFLOW_RECORDS_COLLECTION,
+      normalizedPrev.cashflow.records,
+      normalizedData.cashflow.records,
+      (item) => item.id,
+      (item) => cleanRecord(item),
+      writeOps,
+    );
+
+    diffFlatCollectionOps(
+      userId,
+      SHARE_TOKENS_COLLECTION,
+      normalizedPrev.shareTokens,
+      normalizedData.shareTokens,
+      (item) => item.token,
+      (item) => cleanRecord({ id: item.token, ...item }),
+      writeOps,
+    );
+
+    if (writeOps.length > 0) {
+      await commitBatches(writeOps);
+    }
+    return;
+  }
+
+  const profilePayload = prepareProfilePayload(userId, normalizedData);
 
   writeOps.push((batch) => {
     batch.set(userDocument(userId, PROFILE_COLLECTION, PROFILE_DOC), profilePayload);
@@ -461,42 +689,59 @@ export async function savePortfolioToFirestore(userId: string, data: PortfolioDa
   );
   existingMasterDocs.forEach(([key, docs]) => {
     const colName = masterCollections[key] || `aegis_custom_${key}`;
+    const nextIds = new Set((normalizedData.masters[key] || []).map((item) => item.id));
     docs.forEach((item) => {
-      writeOps.push((batch) => batch.delete(userDocument(userId, colName, item.id)));
+      if (!nextIds.has(item.id)) {
+        writeOps.push((batch) => batch.delete(userDocument(userId, colName, item.id)));
+      }
     });
   });
 
+  const nextHoldingIds = new Set(normalizedData.holdings.map((h) => h.id));
   const existingHoldings = await getDocs(userCollection(userId, HOLDINGS_COLLECTION));
   existingHoldings.docs.forEach((item) => {
-    writeOps.push((batch) => batch.delete(userDocument(userId, HOLDINGS_COLLECTION, item.id)));
+    if (!nextHoldingIds.has(item.id)) {
+      writeOps.push((batch) => batch.delete(userDocument(userId, HOLDINGS_COLLECTION, item.id)));
+    }
   });
 
+  const nextSnapshotMap = new Map(normalizedData.snapshots.map((s) => [s.id, s]));
   const existingSnapshots = await getDocs(userCollection(userId, SNAPSHOTS_COLLECTION));
   await Promise.all(
     existingSnapshots.docs.map(async (snapshotDoc) => {
+      const nextSnap = nextSnapshotMap.get(snapshotDoc.id);
+      const nextLineIds = new Set((nextSnap?.lines ?? []).map((l) => l.holdingId));
       const linesSnapshot = await getDocs(
         collection(userDocument(userId, SNAPSHOTS_COLLECTION, snapshotDoc.id), HOLDING_SNAPSHOTS_COLLECTION),
       );
       linesSnapshot.docs.forEach((line) => {
-        writeOps.push((batch) =>
-          batch.delete(doc(userDocument(userId, SNAPSHOTS_COLLECTION, snapshotDoc.id), HOLDING_SNAPSHOTS_COLLECTION, line.id)),
-        );
+        if (!nextSnap || !nextLineIds.has(line.id)) {
+          writeOps.push((batch) =>
+            batch.delete(doc(userDocument(userId, SNAPSHOTS_COLLECTION, snapshotDoc.id), HOLDING_SNAPSHOTS_COLLECTION, line.id)),
+          );
+        }
       });
-      writeOps.push((batch) => batch.delete(userDocument(userId, SNAPSHOTS_COLLECTION, snapshotDoc.id)));
+      if (!nextSnap) {
+        writeOps.push((batch) => batch.delete(userDocument(userId, SNAPSHOTS_COLLECTION, snapshotDoc.id)));
+      }
     }),
   );
 
-  for (const collectionName of [
-    AUTO_CONNECTIONS_COLLECTION,
-    AUTO_ASSETS_COLLECTION,
-    INCOME_SOURCES_COLLECTION,
-    EXPENSE_CATEGORIES_COLLECTION,
-    CASHFLOW_RECORDS_COLLECTION,
-    SHARE_TOKENS_COLLECTION,
-  ]) {
+  const collectionNextIds: Array<[string, Set<string>]> = [
+    [AUTO_CONNECTIONS_COLLECTION, new Set(normalizedData.autoPortfolio.connections.map((c) => c.id))],
+    [AUTO_ASSETS_COLLECTION, new Set(normalizedData.autoPortfolio.assets.map((a) => a.id))],
+    [INCOME_SOURCES_COLLECTION, new Set(normalizedData.cashflow.incomeSources.map((s) => s.id))],
+    [EXPENSE_CATEGORIES_COLLECTION, new Set(normalizedData.cashflow.expenseCategories.map((c) => c.id))],
+    [CASHFLOW_RECORDS_COLLECTION, new Set(normalizedData.cashflow.records.map((r) => r.id))],
+    [SHARE_TOKENS_COLLECTION, new Set(normalizedData.shareTokens.map((t) => t.token))],
+  ];
+
+  for (const [collectionName, nextIds] of collectionNextIds) {
     const existingDocs = await getDocs(userCollection(userId, collectionName));
     existingDocs.docs.forEach((item) => {
-      writeOps.push((batch) => batch.delete(userDocument(userId, collectionName, item.id)));
+      if (!nextIds.has(item.id)) {
+        writeOps.push((batch) => batch.delete(userDocument(userId, collectionName, item.id)));
+      }
     });
   }
 

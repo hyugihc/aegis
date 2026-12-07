@@ -10,6 +10,45 @@ import {
 import { emptyPortfolio, normalizePortfolioData, type PortfolioData } from "@/lib/portfolio";
 
 const STORAGE_KEY = "aegis:phase-1:portfolio";
+const FIRESTORE_TIMEOUT_MS = 25000;
+const SAVE_DEBOUNCE_MS = 1200;
+const QUOTA_COOLDOWN_MS = 60000;
+
+function readCachedPortfolio(storageKey: string): PortfolioData | null {
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return null;
+    return normalizePortfolioData(JSON.parse(raw) as PortfolioData);
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedPortfolio(storageKey: string, serialized: string) {
+  try {
+    window.localStorage.setItem(storageKey, serialized);
+  } catch {
+    // Ignore storage quota / availability errors.
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(`${label} timed out`));
+    }, ms);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        window.clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
 
 export function usePortfolio(userId: string, authUser?: User | null) {
   const [data, setData] = useState<PortfolioData>(() => emptyPortfolio());
@@ -20,6 +59,21 @@ export function usePortfolio(userId: string, authUser?: User | null) {
   const lastSavedRef = useRef("");
   const scopedStorageKey = `${STORAGE_KEY}:${userId}`;
   const previousUserIdRef = useRef(userId);
+  const currentUserIdRef = useRef(userId);
+  const authUserRef = useRef(authUser);
+  const dataRef = useRef(data);
+  const isSavingRef = useRef(false);
+  const pendingSaveRef = useRef<{ userId: string; data: PortfolioData; serialized: string } | null>(null);
+  const quotaCooldownUntilRef = useRef(0);
+
+  useEffect(() => {
+    dataRef.current = data;
+  }, [data]);
+
+  useEffect(() => {
+    currentUserIdRef.current = userId;
+    authUserRef.current = authUser;
+  }, [userId, authUser]);
 
   useEffect(() => {
     // Emergency save when user logs out (userId changes from real ID to "anonymous")
@@ -39,11 +93,11 @@ export function usePortfolio(userId: string, authUser?: User | null) {
     const loadId = loadIdRef.current + 1;
     loadIdRef.current = loadId;
     dirtyDuringLoadRef.current = false;
+    pendingSaveRef.current = null;
 
     const timer = window.setTimeout(async () => {
       if (userId === "anonymous") {
-        const raw = window.localStorage.getItem(scopedStorageKey);
-        const cached = raw ? normalizePortfolioData(JSON.parse(raw) as PortfolioData) : null;
+        const cached = readCachedPortfolio(scopedStorageKey);
         const fallback = cached ?? emptyPortfolio();
         if (loadIdRef.current !== loadId) return;
         setData(fallback);
@@ -54,17 +108,21 @@ export function usePortfolio(userId: string, authUser?: User | null) {
       }
 
       setSyncStatus("Loading Firestore...");
-      const raw = window.localStorage.getItem(scopedStorageKey);
-      const cached = raw ? normalizePortfolioData(JSON.parse(raw) as PortfolioData) : null;
+      const cached = readCachedPortfolio(scopedStorageKey);
       if (cached) setData(cached);
 
       try {
-        const { data: remote, exists: remoteExists } = await loadPortfolioFromFirestore(userId, authUser?.uid);
+        const currentAuthUser = authUserRef.current;
+        const { data: remote, exists: remoteExists } = await withTimeout(
+          loadPortfolioFromFirestore(userId, currentAuthUser?.uid),
+          FIRESTORE_TIMEOUT_MS,
+          "Firestore load",
+        );
         if (loadIdRef.current !== loadId) return;
 
-        if (authUser) {
-          remote.profile.displayName = remote.profile.displayName || authUser.displayName || "";
-          remote.profile.email = remote.profile.email || authUser.email || "";
+        if (currentAuthUser) {
+          remote.profile.displayName = remote.profile.displayName || currentAuthUser.displayName || "";
+          remote.profile.email = remote.profile.email || currentAuthUser.email || "";
         }
 
         const serializedRemote = JSON.stringify(remote);
@@ -72,7 +130,12 @@ export function usePortfolio(userId: string, authUser?: User | null) {
 
         if (dirtyDuringLoadRef.current) {
           setLoadedStorageKey(scopedStorageKey);
-          setSyncStatus("Saving local changes to Firestore...");
+          const currentSerialized = JSON.stringify(dataRef.current);
+          setSyncStatus(
+            currentSerialized === lastSavedRef.current
+              ? "Synced with Firestore"
+              : "Saving local changes to Firestore...",
+          );
           return;
         }
 
@@ -91,20 +154,19 @@ export function usePortfolio(userId: string, authUser?: User | null) {
               cached.cashflow.records.length > 0);
 
           if (isCachedNotEmpty) {
-            if (authUser) {
-              cached.profile.displayName = cached.profile.displayName || authUser.displayName || "";
-              cached.profile.email = cached.profile.email || authUser.email || "";
+            if (currentAuthUser) {
+              cached.profile.displayName = cached.profile.displayName || currentAuthUser.displayName || "";
+              cached.profile.email = cached.profile.email || currentAuthUser.email || "";
             }
             setData(cached);
-            window.localStorage.setItem(scopedStorageKey, JSON.stringify(cached));
+            writeCachedPortfolio(scopedStorageKey, JSON.stringify(cached));
             setSyncStatus("Saving local changes to Firestore...");
             lastSavedRef.current = "";
             setLoadedStorageKey(scopedStorageKey);
             return;
           }
 
-          const anonRaw = window.localStorage.getItem(`${STORAGE_KEY}:anonymous`);
-          const anonData = anonRaw ? normalizePortfolioData(JSON.parse(anonRaw) as PortfolioData) : null;
+          const anonData = readCachedPortfolio(`${STORAGE_KEY}:anonymous`);
           const isAnonNotEmpty =
             anonData &&
             (anonData.holdings.length > 0 ||
@@ -117,12 +179,12 @@ export function usePortfolio(userId: string, authUser?: User | null) {
               ...anonData,
               profile: {
                 ...anonData.profile,
-                displayName: remote.profile.displayName || authUser?.displayName || anonData.profile.displayName,
-                email: remote.profile.email || authUser?.email || anonData.profile.email,
+                displayName: remote.profile.displayName || currentAuthUser?.displayName || anonData.profile.displayName,
+                email: remote.profile.email || currentAuthUser?.email || anonData.profile.email,
               },
             };
             setData(migrated);
-            window.localStorage.setItem(scopedStorageKey, JSON.stringify(migrated));
+            writeCachedPortfolio(scopedStorageKey, JSON.stringify(migrated));
             setSyncStatus("Saving local changes to Firestore...");
             lastSavedRef.current = "";
             setLoadedStorageKey(scopedStorageKey);
@@ -131,7 +193,7 @@ export function usePortfolio(userId: string, authUser?: User | null) {
         }
 
         setData(remote);
-        window.localStorage.setItem(scopedStorageKey, serializedRemote);
+        writeCachedPortfolio(scopedStorageKey, serializedRemote);
         setSyncStatus("Synced with Firestore");
         setLoadedStorageKey(scopedStorageKey);
       } catch (error) {
@@ -140,11 +202,12 @@ export function usePortfolio(userId: string, authUser?: User | null) {
         const normalizedFallback = normalizePortfolioData(fallback);
         setData(normalizedFallback);
         lastSavedRef.current = JSON.stringify(normalizedFallback);
+        setLoadedStorageKey(scopedStorageKey);
         setSyncStatus(error instanceof Error ? `Firestore unavailable: ${error.message}` : "Firestore unavailable");
       }
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [scopedStorageKey, userId, authUser?.displayName, authUser?.email]);
+  }, [scopedStorageKey, userId]);
 
   const updateData = useCallback(
     (next: SetStateAction<PortfolioData>) => {
@@ -159,49 +222,121 @@ export function usePortfolio(userId: string, authUser?: User | null) {
   // Synchronously save to local storage on data change to ensure no data loss on close/refresh
   useEffect(() => {
     if (loadedStorageKey !== scopedStorageKey) return;
-    const serialized = JSON.stringify(data);
-    window.localStorage.setItem(scopedStorageKey, serialized);
+    writeCachedPortfolio(scopedStorageKey, JSON.stringify(data));
   }, [data, loadedStorageKey, scopedStorageKey]);
 
-  // Debounced save to Firestore
-  useEffect(() => {
-    if (userId === "anonymous" || loadedStorageKey !== scopedStorageKey) return;
-    const serialized = JSON.stringify(data);
-    if (serialized === lastSavedRef.current) return;
+  const flushSave = useCallback(async (targetUserId: string, targetData: PortfolioData, serialized: string) => {
+    if (isSavingRef.current) {
+      pendingSaveRef.current = { userId: targetUserId, data: targetData, serialized };
+      return;
+    }
 
-    const timer = window.setTimeout(async () => {
-      setSyncStatus("Saving to Firestore...");
-      try {
+    isSavingRef.current = true;
+    let nextPayload: { userId: string; data: PortfolioData; serialized: string } | null = {
+      userId: targetUserId,
+      data: targetData,
+      serialized,
+    };
+
+    try {
+      while (nextPayload) {
+        const current = nextPayload;
+        nextPayload = null;
+
+        if (current.userId === "anonymous" || current.userId !== currentUserIdRef.current) {
+          break;
+        }
+        if (current.serialized === lastSavedRef.current) {
+          if (!pendingSaveRef.current) {
+            setSyncStatus("Synced with Firestore");
+          }
+          break;
+        }
+
+        setSyncStatus("Saving to Firestore...");
+
+        let prevData: PortfolioData | undefined;
         let onlyProfileOrSettingsChanged = false;
         if (lastSavedRef.current) {
           try {
-            const prev = JSON.parse(lastSavedRef.current) as PortfolioData;
+            prevData = JSON.parse(lastSavedRef.current) as PortfolioData;
             onlyProfileOrSettingsChanged =
-              JSON.stringify(prev.holdings) === JSON.stringify(data.holdings) &&
-              JSON.stringify(prev.snapshots) === JSON.stringify(data.snapshots) &&
-              JSON.stringify(prev.autoPortfolio) === JSON.stringify(data.autoPortfolio) &&
-              JSON.stringify(prev.cashflow) === JSON.stringify(data.cashflow) &&
-              JSON.stringify(prev.masters) === JSON.stringify(data.masters) &&
-              JSON.stringify(prev.shareTokens) === JSON.stringify(data.shareTokens);
+              JSON.stringify(prevData.holdings) === JSON.stringify(current.data.holdings) &&
+              JSON.stringify(prevData.snapshots) === JSON.stringify(current.data.snapshots) &&
+              JSON.stringify(prevData.autoPortfolio) === JSON.stringify(current.data.autoPortfolio) &&
+              JSON.stringify(prevData.cashflow) === JSON.stringify(current.data.cashflow) &&
+              JSON.stringify(prevData.masters) === JSON.stringify(current.data.masters) &&
+              JSON.stringify(prevData.shareTokens) === JSON.stringify(current.data.shareTokens);
           } catch {
+            prevData = undefined;
             onlyProfileOrSettingsChanged = false;
           }
         }
 
         if (onlyProfileOrSettingsChanged) {
-          await saveProfileAndSettingsToFirestore(userId, data);
+          await withTimeout(
+            saveProfileAndSettingsToFirestore(current.userId, current.data),
+            FIRESTORE_TIMEOUT_MS,
+            "Firestore save",
+          );
         } else {
-          await savePortfolioToFirestore(userId, data);
+          await withTimeout(
+            savePortfolioToFirestore(current.userId, current.data, prevData),
+            FIRESTORE_TIMEOUT_MS,
+            "Firestore save",
+          );
         }
-        lastSavedRef.current = serialized;
-        setSyncStatus("Synced with Firestore");
-      } catch (error) {
+
+        if (current.userId !== currentUserIdRef.current) {
+          break;
+        }
+
+        lastSavedRef.current = current.serialized;
+
+        if (pendingSaveRef.current && pendingSaveRef.current.userId === currentUserIdRef.current) {
+          nextPayload = pendingSaveRef.current;
+          pendingSaveRef.current = null;
+        } else {
+          setSyncStatus("Synced with Firestore");
+        }
+      }
+    } catch (error) {
+      pendingSaveRef.current = null;
+      const message = error instanceof Error ? error.message : "Save failed";
+      if (message.toLowerCase().includes("quota") || message.toLowerCase().includes("resource-exhausted")) {
+        quotaCooldownUntilRef.current = Date.now() + QUOTA_COOLDOWN_MS;
+      }
+      if (targetUserId === currentUserIdRef.current) {
         setSyncStatus(error instanceof Error ? `Save failed: ${error.message}` : "Save failed");
       }
-    }, 300);
+    } finally {
+      isSavingRef.current = false;
+    }
+  }, []);
+
+  // Debounced save to Firestore
+  useEffect(() => {
+    if (userId === "anonymous" || loadedStorageKey !== scopedStorageKey) return;
+    const serialized = JSON.stringify(data);
+    if (serialized === lastSavedRef.current) {
+      if (!isSavingRef.current) {
+        setSyncStatus((prev) =>
+          prev.includes("Saving") || prev.startsWith("Loading") ? "Synced with Firestore" : prev,
+        );
+      }
+      return;
+    }
+
+    if (Date.now() < quotaCooldownUntilRef.current) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      void flushSave(userId, data, serialized);
+    }, SAVE_DEBOUNCE_MS);
 
     return () => window.clearTimeout(timer);
-  }, [data, loadedStorageKey, scopedStorageKey, userId]);
+  }, [data, flushSave, loadedStorageKey, scopedStorageKey, userId]);
 
   return [data, updateData, syncStatus] as const;
 }

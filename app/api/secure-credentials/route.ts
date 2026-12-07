@@ -118,9 +118,14 @@ async function saveCredentials(body: SaveBody, token: string, userId: string) {
     }),
   });
 
+  if (response.status === 429) {
+    console.warn("Firestore quota exceeded while saving secure credentials.");
+    return NextResponse.json({ ok: false, quotaExceeded: true });
+  }
+
   if (!response.ok) {
     const payload = await response.text();
-    console.error("Failed to save secure credentials:", payload);
+    console.warn("Failed to save secure credentials:", response.status, payload);
     return NextResponse.json({ error: "Failed to save secure credentials." }, { status: response.status });
   }
 

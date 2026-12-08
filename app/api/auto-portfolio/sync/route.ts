@@ -381,9 +381,15 @@ async function syncIbkr(accountId: string, baseUrl: string, sessionToken: string
     sessionToken,
   );
   const accounts = Array.isArray(accountsResult.payload) ? accountsResult.payload : [];
-  const selectedAccountId =
-    accountId.trim() ||
-    String(accounts[0]?.accountId ?? accounts[0]?.id ?? accounts[0]?.account ?? "").trim();
+  const accountIds = accounts
+    .map((acc) => String(acc?.accountId ?? acc?.id ?? acc?.account ?? "").trim())
+    .filter(Boolean);
+  const requestedAccountId = accountId.trim();
+  const matchedAccountId = requestedAccountId
+    ? accountIds.find((id) => id.toLowerCase() === requestedAccountId.toLowerCase()) ??
+      requestedAccountId.toUpperCase()
+    : accountIds[0] ?? "";
+  const selectedAccountId = matchedAccountId;
 
   if (!selectedAccountId) {
     throw new Error("Tidak bisa menemukan IBKR Account ID dari Gateway.");

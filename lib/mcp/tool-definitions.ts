@@ -147,8 +147,16 @@ export const AEGIS_MCP_TOOLS: McpToolDefinition[] = [
           description: "Optional notes about the holding or strategy.",
         },
         customFields: {
-          type: "object",
-          description: "Optional map of custom holding label category ID -> value.",
+          type: "array",
+          description: "Optional list of custom holding label category key-value pairs.",
+          items: {
+            type: "object",
+            properties: {
+              key: { type: "string", description: "Custom holding label category ID." },
+              value: { type: "string", description: "Value for this custom category." },
+            },
+            required: ["key", "value"],
+          },
         },
       },
       required: ["asset"],
@@ -168,7 +176,23 @@ export const AEGIS_MCP_TOOLS: McpToolDefinition[] = [
             type: "object",
             properties: {
               idOrAsset: { type: "string", description: "Holding ID or exact asset name." },
-              patch: { type: "object", description: "Fields to merge onto the holding." },
+              patch: {
+                type: "object",
+                description: "Fields to merge onto the holding.",
+                properties: {
+                  active: { type: "boolean", description: "Whether the holding is active." },
+                  assetSymbol: { type: "string", description: "Asset symbol/ticker." },
+                  assetType: { type: "string", description: "Instrument type." },
+                  platform: { type: "string", description: "Platform/broker/wallet." },
+                  label: { type: "string", description: "Label tag." },
+                  accountCategory: { type: "string", description: "Account category." },
+                  investmentType: { type: "string", description: "Investment type." },
+                  assetMedium: { type: "string", description: "Asset medium/currency." },
+                  riskFactor: { type: "string", description: "Risk rating." },
+                  liquidity: { type: "string", description: "Liquidity tier." },
+                  notes: { type: "string", description: "Notes." },
+                },
+              },
             },
             required: ["idOrAsset", "patch"],
           },
@@ -372,7 +396,12 @@ export const AEGIS_MCP_TOOLS: McpToolDefinition[] = [
     description: "List recent cloud restore points stored in Aegis.",
     inputSchema: {
       type: "object",
-      properties: {},
+      properties: {
+        limit: {
+          type: "number",
+          description: "Maximum number of recent backups to return (default: 15).",
+        },
+      },
     },
   },
   {

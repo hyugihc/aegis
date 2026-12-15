@@ -238,6 +238,18 @@ export async function executeAegisTool(
       }
 
       case "aegis_add_or_update_holding": {
+        let normalizedCustomFields: Record<string, string> | undefined;
+        if (Array.isArray(args.customFields)) {
+          normalizedCustomFields = {};
+          for (const entry of args.customFields as Array<{ key?: unknown; value?: unknown }>) {
+            if (entry && typeof entry.key === "string" && typeof entry.value === "string") {
+              normalizedCustomFields[entry.key] = entry.value;
+            }
+          }
+        } else if (args.customFields && typeof args.customFields === "object") {
+          normalizedCustomFields = args.customFields as Record<string, string>;
+        }
+
         const res = await addOrUpdateHolding(userId, {
           ...(args.id ? { id: String(args.id) } : {}),
           ...(args.active !== undefined ? { active: Boolean(args.active) } : {}),
@@ -252,9 +264,7 @@ export async function executeAegisTool(
           ...(args.riskFactor !== undefined ? { riskFactor: String(args.riskFactor) } : {}),
           ...(args.liquidity !== undefined ? { liquidity: String(args.liquidity) } : {}),
           ...(args.notes !== undefined ? { notes: String(args.notes) } : {}),
-          ...(args.customFields && typeof args.customFields === "object"
-            ? { customFields: args.customFields as Record<string, string> }
-            : {}),
+          ...(normalizedCustomFields ? { customFields: normalizedCustomFields } : {}),
         });
 
         return { text: JSON.stringify(res, null, 2) };
@@ -382,7 +392,8 @@ export async function executeAegisTool(
       }
 
       case "aegis_list_backups": {
-        const backups = await listMcpBackups(userId);
+        const limit = Number(args.limit) || 15;
+        const backups = (await listMcpBackups(userId)).slice(0, limit);
         return { text: JSON.stringify({ count: backups.length, backups }, null, 2) };
       }
 

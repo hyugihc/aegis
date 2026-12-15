@@ -17,12 +17,12 @@ export async function DELETE() {
   return new NextResponse(null, { status: 204, headers: mcpCorsHeaders });
 }
 
-// GET: Supports SSE transport negotiation & browser healthcheck
+// GET: Supports legacy SSE (?transport=sse), Streamable HTTP 405 probe, & browser healthcheck
 export async function GET(request: NextRequest) {
   const acceptHeader = request.headers.get("accept") || "";
-  const isSse = acceptHeader.includes("text/event-stream") || request.nextUrl.searchParams.get("transport") === "sse";
+  const explicitSse = request.nextUrl.searchParams.get("transport") === "sse";
 
-  if (isSse) {
+  if (explicitSse) {
     const sessionId = `session_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
     const url = new URL(request.url);
     const postEndpoint = `${url.pathname}?sessionId=${sessionId}${url.search ? `&${url.search.slice(1)}` : ""}`;
@@ -40,6 +40,17 @@ export async function GET(request: NextRequest) {
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache, no-transform",
         Connection: "keep-alive",
+      },
+    });
+  }
+
+  // Per MCP Streamable HTTP spec (2025-03-26+): stateless servers without standalone SSE stream return 405
+  if (acceptHeader.includes("text/event-stream") && !acceptHeader.includes("text/html")) {
+    return new NextResponse(null, {
+      status: 405,
+      headers: {
+        ...mcpCorsHeaders,
+        Allow: "POST, DELETE, OPTIONS",
       },
     });
   }

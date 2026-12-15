@@ -352,7 +352,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
         </div>
 
         {isMenuOpen ? (
-          <div className="border-t border-white/10 bg-black/50 backdrop-blur-xl lg:hidden">
+          <div className="aegis-mobile-menu border-t border-white/10 bg-black/50 backdrop-blur-xl lg:hidden">
             <div className="space-y-1 px-2 pb-3 pt-2">
               {navItems.map(({ id, href, Icon, label }) => (
                 <Link

@@ -24,7 +24,7 @@ export function HoldingsPage({
 }) {
   const { formatSensitiveCurrency } = usePortfolioContext();
   const [globalFilter, setGlobalFilter] = useState("");
-  const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
+  const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([{ id: "active", value: "true" }]);
   const [sorting, setSorting] = useState<SortingState>([{ id: "active", desc: true }]);
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({});
   const [columnOrder, setColumnOrder] = useState<ColumnOrderState>(defaultColumnOrder);
@@ -190,6 +190,9 @@ export function HoldingsPage({
     initialState: { pagination: { pageSize: 200 } },
   });
 
+  const activeHoldingsCount = useMemo(() => data.holdings.filter((item) => item.active).length, [data.holdings]);
+  const inactiveHoldingsCount = data.holdings.length - activeHoldingsCount;
+  const activeFilterValue = String(columnFilters.find((filter) => filter.id === "active")?.value ?? "");
   const selectedHoldingIds = table.getSelectedRowModel().rows.map((row) => row.original.id);
 
   function saveHolding(holding: Holding) {
@@ -287,15 +290,40 @@ export function HoldingsPage({
   return (
     <div className="space-y-4">
       <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-        <label className="relative block max-w-xl flex-1">
-          <Search className="pointer-events-none absolute left-3 top-3 text-zinc-500" size={16} />
-          <input
-            value={globalFilter}
-            onChange={(event) => setGlobalFilter(event.target.value)}
-            placeholder="Search asset, label, category, type, medium, risk, liquidity, source"
-            className="w-full rounded-md border border-white/10 bg-white/[0.04] py-2.5 pl-10 pr-3 text-sm outline-none focus:border-amber-400"
-          />
-        </label>
+        <div className="flex flex-1 flex-col gap-2 sm:flex-row sm:items-center">
+          <label className="relative block max-w-xl flex-1">
+            <Search className="pointer-events-none absolute left-3 top-3 text-zinc-500" size={16} />
+            <input
+              value={globalFilter}
+              onChange={(event) => setGlobalFilter(event.target.value)}
+              placeholder="Search asset, label, category, type, medium, risk, liquidity, source"
+              className="w-full rounded-md border border-white/10 bg-white/[0.04] py-2.5 pl-10 pr-3 text-sm outline-none focus:border-amber-400"
+            />
+          </label>
+          <div className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/10 bg-black/20 p-1 text-xs">
+            {[
+              { value: "true", label: `Active (${activeHoldingsCount})` },
+              { value: "false", label: `Inactive (${inactiveHoldingsCount})` },
+              { value: "", label: `All (${data.holdings.length})` },
+            ].map((option) => {
+              const isSelected = activeFilterValue === option.value;
+              return (
+                <button
+                  key={option.label}
+                  type="button"
+                  onClick={() => table.getColumn("active")?.setFilterValue(option.value || undefined)}
+                  className={`rounded-md px-2.5 py-1.5 font-semibold transition ${
+                    isSelected
+                      ? "border border-amber-400/40 bg-amber-400/15 text-amber-100"
+                      : "text-zinc-400 hover:bg-white/5 hover:text-white"
+                  }`}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
         {selectedHoldingIds.length > 0 ? (
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm text-zinc-400">{selectedHoldingIds.length} selected</span>
@@ -383,7 +411,7 @@ export function HoldingsPage({
                       }}
                       onDrop={() => moveColumn(header.column.id)}
                       onDragEnd={() => setDraggingColumnId("")}
-                      className={`px-3 py-3 align-top font-medium ${!lockedColumnIds.includes(header.column.id) ? "cursor-grab active:cursor-grabbing" : ""} ${draggingColumnId === header.column.id ? "opacity-50" : ""} ${header.column.id === "select" ? "sticky left-0 z-30 w-[48px] min-w-[48px] max-w-[48px] bg-zinc-950/95 backdrop-blur" : ""} ${header.column.id === "actions" ? "sticky left-[48px] z-20 w-[88px] min-w-[88px] max-w-[88px] border-r border-white/10 bg-zinc-950/95 backdrop-blur" : ""}`}
+                      className={`px-3 py-3 align-top font-medium ${!lockedColumnIds.includes(header.column.id) ? "cursor-grab active:cursor-grabbing" : ""} ${draggingColumnId === header.column.id ? "opacity-50" : ""} ${header.column.id === "select" ? "aegis-sticky-cell sticky left-0 z-30 w-[48px] min-w-[48px] max-w-[48px] bg-zinc-950/95 backdrop-blur" : ""} ${header.column.id === "actions" ? "aegis-sticky-cell sticky left-[48px] z-20 w-[88px] min-w-[88px] max-w-[88px] border-r border-white/10 bg-zinc-950/95 backdrop-blur" : ""}`}
                     >
                       <button
                         className={header.column.getCanSort() ? "inline-flex items-center gap-1 hover:text-amber-300" : ""}
@@ -412,7 +440,7 @@ export function HoldingsPage({
                   {row.getVisibleCells().map((cell) => (
                     <td
                       key={cell.id}
-                      className={`px-3 py-3 align-top ${cell.column.id === "select" ? "sticky left-0 z-20 w-[48px] min-w-[48px] max-w-[48px] bg-zinc-950/95 backdrop-blur" : ""} ${cell.column.id === "actions" ? "sticky left-[48px] z-10 w-[88px] min-w-[88px] max-w-[88px] border-r border-white/10 bg-zinc-950/95 shadow-[12px_0_18px_-16px_rgba(0,0,0,0.9)] backdrop-blur" : ""}`}
+                      className={`px-3 py-3 align-top ${cell.column.id === "select" ? "aegis-sticky-cell sticky left-0 z-20 w-[48px] min-w-[48px] max-w-[48px] bg-zinc-950/95 backdrop-blur" : ""} ${cell.column.id === "actions" ? "aegis-sticky-cell sticky left-[48px] z-10 w-[88px] min-w-[88px] max-w-[88px] border-r border-white/10 bg-zinc-950/95 shadow-[12px_0_18px_-16px_rgba(0,0,0,0.9)] backdrop-blur" : ""}`}
                     >
                       {flexRender(cell.column.columnDef.cell, cell.getContext())}
                     </td>

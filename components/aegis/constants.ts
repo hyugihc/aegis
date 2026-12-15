@@ -1,13 +1,13 @@
 import type { MasterKey } from "@/lib/portfolio";
 
 export const appRelease = {
-  version: "2.0 (build 18)",
-  versionNumber: "2.0",
-  buildNumber: 18,
-  month: "November",
+  version: "2.1 (build 25)",
+  versionNumber: "2.1",
+  buildNumber: 25,
+  month: "December",
   year: "2026",
   codeName: "Ember",
-  tagline: "Bara Api - AI-Native Model Context Protocol Server",
+  tagline: "Bara Api - Light Forge, Multi-AI Connectors & Interactive Fire Hub",
 };
 
 export type CodeNameTheme = {
@@ -53,11 +53,11 @@ export const codeNameThemes: Record<string, CodeNameTheme> = {
   Ember: {
     key: "Ember",
     name: "Ember",
-    version: "v2.0",
+    version: "v2.x",
     tagline: "Bara Api",
     status: "current",
     statusLabel: "Aktif Saat Ini",
-    description: "Konektivitas AI-Native melalui Model Context Protocol (MCP) server & konektor Claude Web.",
+    description: "Konektivitas Multi-AI (MCP/OpenAPI), tema Light Forge, 1-Click Full Backup, Simulator Pro Lab, & Three.js Fire Hub.",
     textColor: "text-orange-400",
     textSub: "text-orange-200/80",
     border: "border-orange-500/40",
@@ -132,12 +132,30 @@ export const codeNamePhases = Object.values(codeNameThemes);
 
 export const appChangelog = [
   {
+    version: "2.1 (build 25)",
+    versionNumber: "2.1",
+    buildNumber: 25,
+    date: "December 2026",
+    codeName: "Ember",
+    badge: "Current Release",
+    title: "Light Forge Polish, Settings Control Room, Multi-AI Connectors & Three.js Fire Hub",
+    changes: [
+      "Audit & penyempurnaan kontras tema Light Forge di seluruh aplikasi: sticky column Holdings, total & hover Cashflow, chart/modal Simulator & Pro Lab, file picker Backup/Restore, serta Dashboard, DSS, Snapshots, dan Login.",
+      "Interactive Three.js WebGL Fire Stage pada halaman /version dengan 5 animasi api unik yang responsif terhadap klik fase (Dawn, Ember, Horizon, Aura, Aether) serta adaptasi penuh Dark & Light Mode.",
+      "Desain ulang header Settings Control Room dengan 6 kartu status & akses cepat interaktif serta navigasi responsif penuh agar seluruh menu (termasuk Share Portfolio & Security Account) terlihat jelas di layar kecil.",
+      "Filter default Holdings hanya menampilkan aset aktif dengan toggle cepat Active / Inactive / All, serta kustomisasi warna garis Portfolio Cashflow Overlay pada History Chart (default hitam di Light Mode).",
+      "1-Click Full Account Backup & Restore (ZIP + CSV / JSON & Cloud Restore Points) serta fitur Share Portfolio read-only link dengan privasi terkontrol.",
+      "Multi-AI Connectors untuk Claude, Gemini (CLI/Antigravity), dan ChatGPT (MCP + OpenAPI 3.1) lengkap dengan Built-in Free Live Price Engine (ExchangeRate/ECB, Binance Public Spot, Yahoo Finance, Twelve Data).",
+      "Pembaruan modular Simulator Pro Lab (Monte Carlo, FIRE, crisis stress-test, modal chart layar penuh, sinkronisasi Firestore) dan perbaikan sinkronisasi otomatis IBKR Flex Query.",
+    ],
+  },
+  {
     version: "2.0 (build 18)",
     versionNumber: "2.0",
     buildNumber: 18,
     date: "November 2026",
     codeName: "Ember",
-    badge: "Current Release",
+    badge: "Major Release",
     title: "Model Context Protocol (MCP) Integration & Claude Web Connector",
     changes: [
       "Native Remote MCP Server integration (/api/mcp) supporting dual transports: Streamable HTTP (JSON-RPC 2.0) and Server-Sent Events (SSE).",

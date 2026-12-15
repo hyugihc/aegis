@@ -44,6 +44,8 @@ function cashflowOverlayPreferenceKey(groupKey: HistoryGroupKey) {
   return `murub:portfolio-history:${groupKey}:cashflow-overlay`;
 }
 
+const CASHFLOW_OVERLAY_COLOR_KEY = "murub:portfolio-history:cashflow-overlay-color";
+
 function historyColor(index: number) {
   const hue = (index * 137.508) % 360;
   const saturation = 0.72;
@@ -109,7 +111,7 @@ function reconcileLegend(names: string[], current: LegendPreference[]) {
 
 export function HistoryChart({ data }: { data: PortfolioData }) {
   const mounted = useMounted();
-  const { privacyMode, formatSensitiveCurrency } = usePortfolioContext();
+  const { privacyMode, formatSensitiveCurrency, theme } = usePortfolioContext();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [groupKey, setGroupKey] = useState<string>("accountCategory");
 
@@ -156,10 +158,34 @@ export function HistoryChart({ data }: { data: PortfolioData }) {
   );
   const [legend, setLegend] = useState<LegendPreference[]>(() => reconcileLegend(names, []));
   const [cashflowOverlayVisible, setCashflowOverlayVisible] = useState(false);
+  const [cashflowOverlayCustomColor, setCashflowOverlayCustomColor] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    try {
+      const saved = window.localStorage.getItem(CASHFLOW_OVERLAY_COLOR_KEY);
+      return saved && /^#[0-9a-fA-F]{6}$/.test(saved) ? saved : null;
+    } catch {
+      return null;
+    }
+  });
   const [preferencesLoadedGroup, setPreferencesLoadedGroup] = useState("");
   const [hover, setHover] = useState<HoverRow[]>([]);
   const [draggedLegend, setDraggedLegend] = useState("");
   const visibleLegendCount = legend.filter((item) => item.visible).length;
+  const defaultCashflowColor = theme === "light" ? "#000000" : "#ffffff";
+  const cashflowOverlayColor = cashflowOverlayCustomColor || defaultCashflowColor;
+
+  useEffect(() => {
+    if (!mounted) return;
+    try {
+      if (cashflowOverlayCustomColor) {
+        window.localStorage.setItem(CASHFLOW_OVERLAY_COLOR_KEY, cashflowOverlayCustomColor);
+      } else {
+        window.localStorage.removeItem(CASHFLOW_OVERLAY_COLOR_KEY);
+      }
+    } catch {
+      // Ignore storage error
+    }
+  }, [cashflowOverlayCustomColor, mounted]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -194,22 +220,23 @@ export function HistoryChart({ data }: { data: PortfolioData }) {
     );
     const scaleFactor = maxVal > 90_000_000_000 ? 1_000_000 : 1;
 
+    const isLight = theme === "light";
     const chart = createChart(containerRef.current, {
       autoSize: true,
       height: 460,
       layout: {
         background: { type: ColorType.Solid, color: "transparent" },
-        textColor: "#a1a1aa",
+        textColor: isLight ? "#57534e" : "#a1a1aa",
       },
       grid: {
-        horzLines: { color: "rgba(255,255,255,0.06)" },
-        vertLines: { color: "rgba(255,255,255,0.04)" },
+        horzLines: { color: isLight ? "rgba(120, 53, 15, 0.12)" : "rgba(255,255,255,0.06)" },
+        vertLines: { color: isLight ? "rgba(120, 53, 15, 0.08)" : "rgba(255,255,255,0.04)" },
       },
-      rightPriceScale: { borderColor: "rgba(255,255,255,0.1)" },
-      timeScale: { borderColor: "rgba(255,255,255,0.1)" },
+      rightPriceScale: { borderColor: isLight ? "rgba(120, 53, 15, 0.2)" : "rgba(255,255,255,0.1)" },
+      timeScale: { borderColor: isLight ? "rgba(120, 53, 15, 0.2)" : "rgba(255,255,255,0.1)" },
       crosshair: {
-        horzLine: { color: "rgba(245,158,11,0.45)" },
-        vertLine: { color: "rgba(245,158,11,0.45)" },
+        horzLine: { color: isLight ? "rgba(217, 119, 6, 0.55)" : "rgba(245,158,11,0.45)" },
+        vertLine: { color: isLight ? "rgba(217, 119, 6, 0.55)" : "rgba(245,158,11,0.45)" },
       },
       localization: {
         priceFormatter: (price: number) => (privacyMode ? "****" : formatCurrency(price * scaleFactor)),
@@ -232,8 +259,8 @@ export function HistoryChart({ data }: { data: PortfolioData }) {
     });
 
     const cashflowSeries = chart.addSeries(LineSeries, {
-      color: "#ffffff",
-      lineWidth: 1,
+      color: cashflowOverlayColor,
+      lineWidth: 2,
       priceLineVisible: false,
       visible: cashflowOverlayVisible && overlayCashflowPoints.length > 0,
     });
@@ -277,7 +304,7 @@ export function HistoryChart({ data }: { data: PortfolioData }) {
           .slice(0, 8)
         : [];
       const cashflowRows: HoverRow[] = cashflowPoint
-        ? [{ name: "Portfolio cashflow", color: "#ffffff", value: cashflowPoint.value, monthlyValue: cashflowPoint.monthlyValue, isCashflow: true }]
+        ? [{ name: "Portfolio cashflow", color: cashflowOverlayColor, value: cashflowPoint.value, monthlyValue: cashflowPoint.monthlyValue, isCashflow: true }]
         : [];
       setHover([...stackRows, ...cashflowRows]);
     };
@@ -289,7 +316,7 @@ export function HistoryChart({ data }: { data: PortfolioData }) {
       chart.unsubscribeCrosshairMove(onCrosshairMove);
       chart.remove();
     };
-  }, [cashflowOverlayVisible, cashflowPointByTime, formatSensitiveCurrency, groupKey, legend, mounted, overlayCashflowPoints, points, preferencesLoadedGroup, privacyMode]);
+  }, [cashflowOverlayColor, cashflowOverlayVisible, cashflowPointByTime, formatSensitiveCurrency, groupKey, legend, mounted, overlayCashflowPoints, points, preferencesLoadedGroup, privacyMode, theme]);
 
   function updateLegend(name: string, patch: Partial<LegendPreference>) {
     setLegend((current) => current.map((item) => (item.name === name ? { ...item, ...patch } : item)));
@@ -365,16 +392,40 @@ export function HistoryChart({ data }: { data: PortfolioData }) {
         </div>
         <div className="max-h-56 overflow-y-auto pr-1">
           {cashflowPoints.length > 0 ? (
-            <label className="mb-3 flex cursor-pointer items-center gap-2 rounded-md border border-white/10 bg-white/[0.04] px-3 py-2 text-xs text-zinc-300">
-              <input
-                type="checkbox"
-                checked={cashflowOverlayVisible}
-                onChange={(event) => setCashflowOverlayVisible(event.target.checked)}
-                className="rounded border-white/20 bg-zinc-950 checked:border-amber-500 checked:bg-amber-500"
-              />
-              <span className="inline-block h-0.5 w-6 bg-white" />
-              <span className="min-w-0 flex-1">Portfolio cashflow overlay</span>
-            </label>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-white/10 bg-white/[0.04] px-3 py-2 text-xs text-zinc-300">
+              <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={cashflowOverlayVisible}
+                  onChange={(event) => setCashflowOverlayVisible(event.target.checked)}
+                  className="rounded border-white/20 bg-zinc-950 checked:border-amber-500 checked:bg-amber-500"
+                />
+                <span
+                  className="inline-block h-0.5 w-6 shrink-0 rounded-full"
+                  style={{ backgroundColor: cashflowOverlayColor }}
+                />
+                <span className="truncate">Portfolio cashflow overlay</span>
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="color"
+                  value={cashflowOverlayColor}
+                  onChange={(event) => setCashflowOverlayCustomColor(event.target.value)}
+                  className="h-6 w-7 cursor-pointer rounded border border-white/10 bg-transparent p-0"
+                  title="Pilih warna garis Portfolio cashflow overlay"
+                  aria-label="Pilih warna garis Portfolio cashflow overlay"
+                />
+                {cashflowOverlayCustomColor ? (
+                  <button
+                    type="button"
+                    onClick={() => setCashflowOverlayCustomColor(null)}
+                    className="rounded border border-white/10 px-2 py-0.5 text-[11px] font-medium text-zinc-400 transition hover:border-amber-400/40 hover:text-white"
+                  >
+                    Default
+                  </button>
+                ) : null}
+              </div>
+            </div>
           ) : null}
           <div className="mb-3 flex flex-col gap-2 rounded-md border border-white/10 bg-white/[0.03] px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
             <div className="text-xs text-zinc-400">

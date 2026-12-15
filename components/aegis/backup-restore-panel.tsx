@@ -333,7 +333,7 @@ export function BackupRestorePanel({
             type="file"
             accept=".zip,.json,.aegis.json"
             onChange={(e) => void handleFileSelect(e.target.files?.[0])}
-            className="block w-full rounded-lg border border-dashed border-white/20 bg-black/20 px-4 py-3 text-xs text-zinc-300 file:mr-3 file:rounded-md file:border-0 file:bg-amber-500/20 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-amber-200 hover:border-amber-400/40"
+            className="aegis-file-input"
           />
         </div>
 

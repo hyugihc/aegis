@@ -1,5 +1,17 @@
 "use client";
 
+import { useState } from "react";
+import Link from "next/link";
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Compass,
+  Flame,
+  Layers,
+  Shield,
+  Sparkles,
+  Sun,
+} from "lucide-react";
 import { Card } from "@/components/ui/card";
 import {
   appChangelog,
@@ -7,23 +19,65 @@ import {
   appRoadmap,
   codeNameThemes,
 } from "@/components/aegis/constants";
-import { usePortfolioContext } from "@/context/portfolio-context";
-import Link from "next/link";
 import {
-  Flame,
-  Sun,
-  Compass,
-  Shield,
-  Layers,
-  ArrowLeft,
-  CheckCircle2,
-  Sparkles,
-} from "lucide-react";
+  VersionFireCanvas,
+  type FirePhaseKey,
+} from "@/components/aegis/version-fire-canvas";
+import { usePortfolioContext } from "@/context/portfolio-context";
+
+const FIRE_ARCHETYPES: Record<
+  FirePhaseKey,
+  {
+    fireTitle: string;
+    fireDescription: string;
+    ringClass: string;
+  }
+> = {
+  Dawn: {
+    fireTitle: "Solar Sunrise Flame",
+    fireDescription: "Lidah api fajar emas hangat menjulang ke atas dengan percikan cahaya pagi.",
+    ringClass: "ring-amber-400/60",
+  },
+  Ember: {
+    fireTitle: "Molten Forge Inferno",
+    fireDescription: "Bara api tempa intens bergejolak merah-oranye dengan percikan magma aktif.",
+    ringClass: "ring-orange-500/70",
+  },
+  Horizon: {
+    fireTitle: "Cyan Plasma Aurora",
+    fireDescription: "Gelombang api plasma sian melaju horizontal membelah cakrawala.",
+    ringClass: "ring-cyan-400/65",
+  },
+  Aura: {
+    fireTitle: "Emerald Shield Wildfire",
+    fireDescription: "Pusaran api zamrud berputar membentuk perisai energi protektif.",
+    ringClass: "ring-emerald-400/65",
+  },
+  Aether: {
+    fireTitle: "Violet Astral Fire",
+    fireDescription: "Api astral ganda melayang dalam heliks ungu-magenta berenergi tinggi.",
+    ringClass: "ring-purple-400/65",
+  },
+};
 
 export default function VersionPage() {
-  const { user } = usePortfolioContext();
+  const { user, theme } = usePortfolioContext();
+  const initialPhase = (
+    appRelease.codeName in FIRE_ARCHETYPES ? appRelease.codeName : "Ember"
+  ) as FirePhaseKey;
+  const [selectedPhase, setSelectedPhase] = useState<FirePhaseKey>(initialPhase);
+  const [burstNonce, setBurstNonce] = useState(0);
+
   const currentRelease = appChangelog[0];
   const currentTheme = codeNameThemes[appRelease.codeName] || codeNameThemes.Ember;
+  const selectedTheme = codeNameThemes[selectedPhase] || currentTheme;
+  const selectedFire = FIRE_ARCHETYPES[selectedPhase] || FIRE_ARCHETYPES.Ember;
+  const isLight = theme === "light";
+
+  function activatePhaseFire(phaseKey: FirePhaseKey) {
+    setSelectedPhase(phaseKey);
+    setBurstNonce((prev) => prev + 1);
+  }
 
   const getCodeIcon = (name: string, className = "h-4 w-4") => {
     switch (name) {
@@ -44,104 +98,204 @@ export default function VersionPage() {
 
   return (
     <div className="space-y-8">
-      {/* Header */}
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-        <div>
-          <div className="flex items-center gap-2">
+      {/* Interactive Three.js Fire Hero Banner */}
+      <section
+        className={`relative overflow-hidden rounded-2xl border ${selectedTheme.border} ${
+          isLight
+            ? "bg-[#fff8ed] shadow-[0_24px_60px_-36px_rgba(180,83,9,0.35)]"
+            : "bg-[#080605] shadow-[0_28px_80px_-32px_rgba(249,115,22,0.45)]"
+        }`}
+      >
+        <VersionFireCanvas
+          phaseKey={selectedPhase}
+          theme={theme}
+          burstNonce={burstNonce}
+          className="absolute inset-0 h-full w-full"
+        />
+
+        {/* Readability Veil adapted to Light / Dark */}
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-0 ${
+            isLight
+              ? "bg-gradient-to-r from-[#fffaf2]/82 via-[#fffaf2]/62 to-[#fffaf2]/78"
+              : "bg-gradient-to-r from-black/70 via-black/45 to-black/65"
+          }`}
+        />
+
+        <div className="relative z-10 p-5 sm:p-7 lg:p-8">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <Link
               href={user ? "/dashboard" : "/"}
-              className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 text-xs text-zinc-400 transition hover:border-white/20 hover:text-white"
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium backdrop-blur-md transition hover:border-amber-400/50 ${
+                isLight
+                  ? "border-amber-900/20 bg-white/80 text-stone-700 hover:text-stone-900"
+                  : "border-white/15 bg-black/30 text-zinc-200 hover:text-white"
+              }`}
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               <span>{user ? "Kembali ke Dashboard" : "Kembali ke Halaman Login"}</span>
             </Link>
-          </div>
-          <h1 className="mt-3 text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
-            Aegis Version & Roadmap
-          </h1>
-          <p className="mt-2 max-w-2xl text-sm leading-6 text-zinc-400">
-            Pusat evolusi sistem, pembaruan fitur, dan arah masa depan arsitektur portofolio Aegis.
-          </p>
-        </div>
 
-        {/* Current Active Release Card */}
-        <div
-          className={`rounded-2xl border ${currentTheme.border} bg-gradient-to-br ${currentTheme.gradient} p-4 ${currentTheme.glow} lg:text-right min-w-[260px]`}
-        >
-          <div className="flex items-center justify-between lg:justify-end gap-2">
-            <span
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${currentTheme.bgBadge} ${currentTheme.textBadge}`}
-            >
-              <span className={`h-1.5 w-1.5 rounded-full ${currentTheme.dotColor} animate-pulse`} />
-              Active Release
-            </span>
-            <span className="font-mono text-xs font-semibold text-zinc-300">
-              Build {appRelease.buildNumber}
-            </span>
-          </div>
-          <div className="mt-2 flex items-baseline gap-2 lg:justify-end">
-            <span className="text-3xl font-black tracking-tight text-white">
-              v{appRelease.versionNumber}
-            </span>
-            <span className={`text-base font-bold ${currentTheme.textColor}`}>
-              {appRelease.codeName}
-            </span>
-          </div>
-          <div className="mt-1 flex items-center gap-1.5 text-xs text-zinc-400 lg:justify-end">
-            <span>{currentTheme.tagline}</span>
-            <span>•</span>
-            <span>{appRelease.month} {appRelease.year}</span>
-          </div>
-        </div>
-      </div>
-
-      {/* 5-Phase Codename Architecture Grid */}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        {Object.values(codeNameThemes).map((phase) => {
-          const isCurrent = phase.status === "current";
-
-          return (
-            <div
-              key={phase.key}
-              className={`relative overflow-hidden rounded-xl border ${
-                phase.border
-              } ${phase.cardBg} p-4 transition duration-200 ${
-                phase.borderHover
-              } ${isCurrent ? `${phase.glow} ring-1 ring-inset ring-orange-500/40` : ""}`}
-            >
-              {/* Glow Accent at Top */}
-              <div
-                className={`absolute top-0 left-0 right-0 h-1 bg-gradient-to-r ${phase.gradient}`}
-              />
-
-              <div className="flex items-center justify-between gap-2">
-                <span
-                  className={`inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-[11px] font-bold font-mono ${phase.bgBadge} ${phase.textBadge}`}
-                >
-                  {getCodeIcon(phase.name, "h-3 w-3")}
-                  {phase.version}
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold backdrop-blur-md ${selectedTheme.bgBadge} ${selectedTheme.textBadge}`}
+              >
+                {getCodeIcon(selectedPhase, "h-3.5 w-3.5")}
+                <span>
+                  {selectedPhase} • {selectedFire.fireTitle}
                 </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setBurstNonce((prev) => prev + 1)}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-bold backdrop-blur-md transition cursor-pointer ${
+                  isLight
+                    ? "border-orange-500/45 bg-orange-500/15 text-orange-900 hover:border-orange-500/75 hover:bg-orange-500/25"
+                    : "border-amber-400/40 bg-amber-500/20 text-amber-100 hover:border-amber-400/70 hover:bg-amber-500/30"
+                }`}
+              >
+                <Flame className="h-3.5 w-3.5 text-orange-400" />
+                <span>Nyalakan Api</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-6 flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
+            <div className="max-w-2xl">
+              <h1 className="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
+                Aegis Version &amp; Roadmap
+              </h1>
+              <p className="mt-2 text-sm leading-6 text-zinc-300">
+                Pusat evolusi sistem, pembaruan fitur, dan arah masa depan arsitektur portofolio Aegis.
+              </p>
+              <div
+                className={`mt-4 inline-flex flex-wrap items-center gap-2 rounded-xl border px-3.5 py-2 text-xs backdrop-blur-md ${
+                  isLight
+                    ? "border-amber-900/15 bg-white/75 text-stone-700"
+                    : "border-white/15 bg-black/30 text-zinc-200"
+                }`}
+              >
+                <span className={`h-2 w-2 rounded-full ${selectedTheme.dotColor} animate-pulse`} />
+                <span className="font-semibold">{selectedFire.fireTitle}:</span>
+                <span className={isLight ? "text-stone-600" : "text-zinc-300"}>{selectedFire.fireDescription}</span>
+              </div>
+            </div>
+
+            {/* Current Active Release Card */}
+            <div
+              className={`rounded-2xl border ${currentTheme.border} bg-gradient-to-br ${currentTheme.gradient} ${
+                isLight ? "bg-white/80" : "bg-black/40"
+              } p-4 backdrop-blur-xl ${currentTheme.glow} lg:text-right min-w-[270px]`}
+            >
+              <div className="flex items-center justify-between lg:justify-end gap-2">
                 <span
-                  className={`text-[10px] font-bold uppercase tracking-wider ${
-                    isCurrent ? phase.textColor : "text-zinc-500"
-                  }`}
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${currentTheme.bgBadge} ${currentTheme.textBadge}`}
                 >
-                  {phase.statusLabel}
+                  <span className={`h-1.5 w-1.5 rounded-full ${currentTheme.dotColor} animate-pulse`} />
+                  Active Release
+                </span>
+                <span className="font-mono text-xs font-semibold text-zinc-200">
+                  Build {appRelease.buildNumber}
                 </span>
               </div>
-
-              <h2 className="mt-3 text-lg font-bold text-white">
-                {phase.name}
-              </h2>
-              <p className={`text-xs font-semibold ${phase.textSub}`}>
-                {phase.tagline}
-              </p>
-              <p className="mt-2.5 text-[11px] leading-relaxed text-zinc-400">
-                {phase.description}
-              </p>
+              <div className="mt-2 flex items-baseline gap-2 lg:justify-end">
+                <span className="text-3xl font-black tracking-tight text-white">
+                  v{appRelease.versionNumber}
+                </span>
+                <span className={`text-base font-bold ${currentTheme.textColor}`}>
+                  {appRelease.codeName}
+                </span>
+              </div>
+              <div className="mt-1 flex items-center gap-1.5 text-xs text-zinc-300 lg:justify-end">
+                <span>{currentTheme.tagline}</span>
+                <span>•</span>
+                <span>
+                  {appRelease.month} {appRelease.year}
+                </span>
+              </div>
             </div>
-          );
-        })}
+          </div>
+        </div>
+      </section>
+
+      {/* Interactive 5-Phase Codename Architecture Grid */}
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+          <span className="flex items-center gap-1.5 font-medium">
+            <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+            Klik salah satu fase versi di bawah untuk memicu animasi api Three.js sesuai temanya
+          </span>
+          <span className="font-mono text-[11px] text-zinc-500">
+            Tema Aktif: {selectedPhase} ({selectedFire.fireTitle})
+          </span>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          {Object.values(codeNameThemes).map((phase) => {
+            const phaseKey = phase.key as FirePhaseKey;
+            const isCurrent = phase.status === "current";
+            const isSelected = selectedPhase === phaseKey;
+            const fireMeta = FIRE_ARCHETYPES[phaseKey] || FIRE_ARCHETYPES.Ember;
+
+            return (
+              <button
+                key={phase.key}
+                type="button"
+                onClick={() => activatePhaseFire(phaseKey)}
+                aria-pressed={isSelected}
+                className={`group relative overflow-hidden rounded-xl border text-left ${
+                  phase.border
+                } ${phase.cardBg} p-4 transition duration-200 cursor-pointer hover:-translate-y-0.5 ${
+                  phase.borderHover
+                } ${
+                  isSelected
+                    ? `${phase.glow} ring-2 ${fireMeta.ringClass}`
+                    : isCurrent
+                      ? "ring-1 ring-inset ring-orange-500/35"
+                      : ""
+                }`}
+              >
+                {/* Glow Accent at Top */}
+                <div
+                  className={`absolute top-0 left-0 right-0 h-1 bg-gradient-to-r ${phase.gradient}`}
+                />
+
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-[11px] font-bold font-mono ${phase.bgBadge} ${phase.textBadge}`}
+                  >
+                    {getCodeIcon(phase.name, "h-3 w-3")}
+                    {phase.version}
+                  </span>
+                  <span
+                    className={`text-[10px] font-bold uppercase tracking-wider ${
+                      isSelected || isCurrent ? phase.textColor : "text-zinc-500"
+                    }`}
+                  >
+                    {isSelected ? "Api Aktif" : phase.statusLabel}
+                  </span>
+                </div>
+
+                <h2 className="mt-3 text-lg font-bold text-white">{phase.name}</h2>
+                <p className={`text-xs font-semibold ${phase.textSub}`}>
+                  {phase.tagline}
+                </p>
+                <p className="mt-2.5 text-[11px] leading-relaxed text-zinc-400">
+                  {phase.description}
+                </p>
+
+                <div className="mt-3 flex items-center justify-between border-t border-white/10 pt-2.5 text-[10px] font-semibold">
+                  <span className={phase.textSub}>{fireMeta.fireTitle}</span>
+                  <span className={`inline-flex items-center gap-1 ${phase.textColor}`}>
+                    <Flame className={`h-3 w-3 ${isSelected ? "animate-pulse" : ""}`} />
+                    {isSelected ? "Ignited" : "Preview"}
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Spotlight for Current Release */}
@@ -151,7 +305,7 @@ export default function VersionPage() {
         >
           <div className="border-b border-white/10 p-5 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span
                   className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-bold uppercase tracking-wider ${currentTheme.bgBadge} ${currentTheme.textBadge}`}
                 >
@@ -219,12 +373,12 @@ export default function VersionPage() {
                 <section
                   key={release.version}
                   className={`p-5 sm:p-6 transition ${
-                    isCurrent ? "bg-orange-500/[0.03]" : "hover:bg-white/[0.01]"
+                    isCurrent ? "bg-orange-500/[0.04]" : "hover:bg-white/[0.01]"
                   }`}
                 >
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono text-base font-bold text-white">
                           v{release.versionNumber}
                         </span>
@@ -286,7 +440,7 @@ export default function VersionPage() {
               return (
                 <section
                   key={item.version}
-                  className={`p-5 sm:p-6 space-y-3.5 transition hover:bg-white/[0.01]`}
+                  className="p-5 sm:p-6 space-y-3.5 transition hover:bg-white/[0.01]"
                 >
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">

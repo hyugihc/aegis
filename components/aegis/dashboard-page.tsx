@@ -58,7 +58,7 @@ type ClientPriceCache = {
 };
 
 export function DashboardPage({ data, onCreateSnapshot }: { data: PortfolioData; onCreateSnapshot: () => void }) {
-  const { privacyMode, formatSensitiveCurrency, formatSensitiveNumber } = usePortfolioContext();
+  const { privacyMode, formatSensitiveCurrency, formatSensitiveNumber, theme } = usePortfolioContext();
   const [snapshotId, setSnapshotId] = useState("");
   const [livePrices, setLivePrices] = useState<LivePricePayload>(() => {
     if (typeof window !== "undefined") {
@@ -366,11 +366,11 @@ export function DashboardPage({ data, onCreateSnapshot }: { data: PortfolioData;
                       y={chartData[minIndex].value}
                       r={4}
                       fill="#ef4444"
-                      stroke="#09090b"
+                      stroke={theme === "light" ? "#fffbf4" : "#09090b"}
                       strokeWidth={2}
                       label={{
                         value: `Min: ${formatSensitiveCompactCurrency(minVal)}`,
-                        fill: "#fca5a5",
+                        fill: theme === "light" ? "#b91c1c" : "#fca5a5",
                         fontSize: 9,
                         fontWeight: "bold",
                         position: "bottom",
@@ -384,11 +384,11 @@ export function DashboardPage({ data, onCreateSnapshot }: { data: PortfolioData;
                       y={chartData[maxIndex].value}
                       r={4}
                       fill="#10b981"
-                      stroke="#09090b"
+                      stroke={theme === "light" ? "#fffbf4" : "#09090b"}
                       strokeWidth={2}
                       label={{
                         value: `Max: ${formatSensitiveCompactCurrency(maxVal)}`,
-                        fill: "#6ee7b7",
+                        fill: theme === "light" ? "#047857" : "#6ee7b7",
                         fontSize: 9,
                         fontWeight: "bold",
                         position: "top",

@@ -298,36 +298,167 @@ export function SettingsPage({
     }
   }
 
+  const mcpEnabled = data.settings.mcp?.enabled ?? true;
+  const masterAssetsCount = (data.masters.assets ?? []).length;
+  const quickSummaryCards: Array<{
+    id: SettingsTab;
+    title: string;
+    meta: string;
+    Icon: typeof Settings;
+    statusDot?: boolean;
+  }> = [
+    {
+      id: "general",
+      title: "Atur Tampilan",
+      meta: theme === "dark" ? "Dark Ember" : "Light Forge",
+      Icon: theme === "dark" ? Moon : Sun,
+    },
+    {
+      id: "masters",
+      title: "Master Data",
+      meta: `${masterAssetsCount} Assets & Labels`,
+      Icon: Database,
+    },
+    {
+      id: "backup",
+      title: "Backup Penuh 1 Akun",
+      meta: "ZIP · JSON · Cloud",
+      Icon: Archive,
+    },
+    {
+      id: "prices",
+      title: "Price APIs",
+      meta: "Free Built-in + Keys",
+      Icon: Globe2,
+    },
+    {
+      id: "mcp",
+      title: "AI Connectors",
+      meta: "Claude · Gemini · ChatGPT",
+      Icon: Cpu,
+      statusDot: mcpEnabled,
+    },
+    {
+      id: "share",
+      title: "Share Portfolio",
+      meta: "Link Publik Read-Only",
+      Icon: Share2,
+    },
+  ];
+
   return (
     <div className="space-y-6">
       <Card className="relative overflow-hidden p-5 sm:p-6">
+        <div className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-amber-500/10 blur-3xl" />
         <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-amber-400/70 to-transparent" />
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.25em] text-amber-300/80">Aegis Control Room</p>
-            <h2 className="mt-1 text-2xl font-semibold tracking-tight text-white">Settings</h2>
+
+        <div className="relative flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+          <div className="flex items-start gap-3.5">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-amber-400/30 bg-gradient-to-br from-amber-500/20 to-orange-500/10 text-amber-300 shadow-[0_0_24px_-10px_rgba(245,158,11,0.75)]">
+              <Settings size={20} />
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.24em] text-amber-300/80">
+                Aegis Control Room
+              </p>
+              <h2 className="mt-0.5 text-2xl font-bold tracking-tight text-white">Settings</h2>
+              <p className="mt-1 text-xs text-zinc-400">
+                Pusat kendali tampilan, data master, backup akun, integrasi harga live, konektor AI, &amp; berbagi portofolio.
+              </p>
+            </div>
           </div>
-          <p className="max-w-xl text-xs sm:text-sm text-zinc-400">
-            Atur tampilan, Master Data, backup penuh 1 akun, Price APIs, AI Connectors (Claude / Gemini / ChatGPT), dan Share Portfolio.
-          </p>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-black/20 px-3 py-1 text-[11px] font-semibold text-zinc-300">
+              {theme === "dark" ? <Moon size={12} className="text-amber-300" /> : <Sun size={12} className="text-orange-400" />}
+              {theme === "dark" ? "Dark Ember" : "Light Forge"}
+            </span>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold ${
+                mcpEnabled
+                  ? "border-emerald-400/30 bg-emerald-500/10 text-emerald-300"
+                  : "border-white/10 bg-black/20 text-zinc-400"
+              }`}
+            >
+              <span className={`h-1.5 w-1.5 rounded-full ${mcpEnabled ? "bg-emerald-400 animate-pulse" : "bg-zinc-500"}`} />
+              MCP {mcpEnabled ? "Active" : "Paused"}
+            </span>
+          </div>
+        </div>
+
+        <div className="relative mt-5 grid grid-cols-2 gap-2.5 border-t border-white/10 pt-4 sm:grid-cols-3 xl:grid-cols-6">
+          {quickSummaryCards.map(({ id, title, meta, Icon, statusDot }) => {
+            const isSelected = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className={`group flex flex-col justify-between rounded-xl border p-3 text-left transition cursor-pointer ${
+                  isSelected
+                    ? "border-amber-400/50 bg-amber-400/12 shadow-[0_10px_24px_-16px_rgba(245,158,11,0.85)] ring-1 ring-amber-400/25"
+                    : "border-white/10 bg-black/20 hover:border-amber-400/35 hover:bg-white/[0.04]"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`flex h-7 w-7 items-center justify-center rounded-lg border transition ${
+                      isSelected
+                        ? "border-amber-400/40 bg-amber-400/20 text-amber-200"
+                        : "border-white/10 bg-white/5 text-zinc-400 group-hover:text-amber-300"
+                    }`}
+                  >
+                    <Icon size={14} />
+                  </span>
+                  {statusDot !== undefined ? (
+                    <span
+                      className={`h-2 w-2 rounded-full ${statusDot ? "bg-emerald-400" : "bg-zinc-500"}`}
+                      title={statusDot ? "MCP Active" : "MCP Paused"}
+                    />
+                  ) : null}
+                </div>
+                <div className="mt-2.5 min-w-0">
+                  <p className={`truncate text-xs font-semibold ${isSelected ? "text-amber-100" : "text-white"}`}>
+                    {title}
+                  </p>
+                  <p className="mt-0.5 truncate text-[11px] text-zinc-500">{meta}</p>
+                </div>
+              </button>
+            );
+          })}
         </div>
       </Card>
 
-      {/* Mobile grouped navigation pills */}
-      <div className="lg:hidden space-y-2">
-        <div className="top-nav-scroll">
-          {navGroups.flatMap((g) => g.items).map(({ id, label, Icon }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setActiveTab(id)}
-              className={`top-nav-item ${activeTab === id ? "top-nav-active" : ""}`}
-            >
-              <Icon size={15} /> {label}
-            </button>
-          ))}
-        </div>
-      </div>
+      {/* Mobile & tablet responsive wrapping navigation (all 8 sections always visible) */}
+      <Card className="lg:hidden p-3 space-y-3">
+        {navGroups.map((group) => (
+          <div key={group.group} className="space-y-1.5">
+            <p className="px-1 text-[10px] font-bold uppercase tracking-[0.2em] text-zinc-500">
+              {group.group}
+            </p>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+              {group.items.map(({ id, label, Icon }) => {
+                const isActive = activeTab === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setActiveTab(id)}
+                    className={`flex min-w-0 items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs font-semibold transition cursor-pointer ${
+                      isActive
+                        ? "border-amber-400/45 bg-amber-400/14 text-amber-100 shadow-[0_8px_20px_-14px_rgba(245,158,11,0.8)]"
+                        : "border-white/10 bg-black/20 text-zinc-300 hover:border-amber-400/30 hover:bg-white/[0.05] hover:text-white"
+                    }`}
+                  >
+                    <Icon size={14} className={`shrink-0 ${isActive ? "text-amber-300" : "text-zinc-400"}`} />
+                    <span className="truncate">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </Card>
 
       {/* Desktop 2-column grouped sidebar + workspace */}
       <div className="grid gap-6 lg:grid-cols-[16.5rem_minmax(0,1fr)] lg:items-start">
@@ -390,7 +521,7 @@ export function SettingsPage({
                       </span>
                       {theme === "dark" ? <span className="badge badge-green">Active</span> : null}
                     </div>
-                    <div className="mt-3 flex h-12 items-center gap-2 rounded-lg border border-white/10 bg-[#0b0b0c] px-3">
+                    <div className="aegis-dark-swatch mt-3 flex h-12 items-center gap-2 rounded-lg border border-white/10 bg-[#0b0b0c] px-3">
                       <span className="h-5 w-5 rounded-full bg-gradient-to-tr from-amber-500 to-orange-500" />
                       <div className="space-y-1 flex-1">
                         <div className="h-2 w-24 rounded bg-amber-300/70" />

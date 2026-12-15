@@ -1,6 +1,6 @@
 import { createHmac, randomUUID } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { fetchIbkrGateway, IBKR_GATEWAY_BASE_URL, ibkrSessionCookieName } from "@/lib/ibkr-gateway";
+import { syncIbkrFlex } from "@/lib/ibkr-flex";
 
 type Platform = "binance" | "okx" | "mexc" | "ibkr" | "wallet" | "bitcoin" | "etoro";
 
@@ -490,90 +490,6 @@ async function syncMexc(apiKey: string, apiSecret: string): Promise<SyncedAsset[
     .filter((asset) => asset.quantity > 0);
 }
 
-async function syncIbkr(accountId: string, baseUrl: string, sessionToken: string): Promise<SyncedAsset[]> {
-  if (!sessionToken.trim()) throw new Error("Session IBKR belum tersedia. Klik Ambil Session setelah login di portal.");
-
-  const rate = await usdIdrRate();
-  const assets: SyncedAsset[] = [];
-  const accountsResult = await fetchIbkrGateway<Array<{ accountId?: string; id?: string; account?: string }>>(
-    baseUrl || IBKR_GATEWAY_BASE_URL,
-    "/portfolio/accounts",
-    sessionToken,
-  );
-  const accounts = Array.isArray(accountsResult.payload) ? accountsResult.payload : [];
-  const accountIds = accounts
-    .map((acc) => String(acc?.accountId ?? acc?.id ?? acc?.account ?? "").trim())
-    .filter(Boolean);
-  const requestedAccountId = accountId.trim();
-  const matchedAccountId = requestedAccountId
-    ? accountIds.find((id) => id.toLowerCase() === requestedAccountId.toLowerCase()) ??
-      requestedAccountId.toUpperCase()
-    : accountIds[0] ?? "";
-  const selectedAccountId = matchedAccountId;
-
-  if (!selectedAccountId) {
-    throw new Error("Tidak bisa menemukan IBKR Account ID dari Gateway.");
-  }
-
-  let page = 0;
-
-  while (page < 20) {
-    const positionsResult = await fetchIbkrGateway<Array<{
-      position?: number;
-      assetClass?: string;
-      ticker?: string;
-      contractDesc?: string;
-      mktPrice?: number;
-      mktValue?: number;
-    }>>(baseUrl || IBKR_GATEWAY_BASE_URL, `/portfolio/${selectedAccountId}/positions/${page}`, sessionToken);
-    const positions = positionsResult.payload;
-    if (!Array.isArray(positions) || positions.length === 0) break;
-
-    positions.forEach((position) => {
-      const quantity = Number(position.position ?? 0);
-      if (quantity === 0) return;
-      const symbol = String(position.ticker ?? position.contractDesc ?? "UNKNOWN").toUpperCase();
-      const currentPrice = Number(position.mktPrice ?? 0) * rate;
-      const value = Number(position.mktValue ?? 0) ? Number(position.mktValue) * rate : quantity * currentPrice;
-      assets.push({
-        assetType: String(position.assetClass ?? "stock").toLowerCase(),
-        symbol,
-        name: String(position.contractDesc ?? symbol),
-        quantity,
-        currentPrice,
-        value,
-      });
-    });
-
-    if (positions.length < 100) break;
-    page += 1;
-  }
-
-  const ledgerResult = await fetchIbkrGateway<Record<string, { cashbalance?: number }>>(
-    baseUrl || IBKR_GATEWAY_BASE_URL,
-    `/portfolio/${selectedAccountId}/ledger`,
-    sessionToken,
-  ).catch(() => ({ payload: {} as Record<string, { cashbalance?: number }> }));
-  const ledger = ledgerResult.payload;
-  Object.entries(ledger).forEach(([currency, balance]) => {
-    if (currency.toUpperCase() === "BASE") return;
-    const quantity = Number(balance?.cashbalance ?? 0);
-    if (quantity <= 0) return;
-    const symbol = currency.toUpperCase();
-    const currentPrice = symbol === "IDR" ? 1 : rate;
-    assets.push({
-      assetType: "cash",
-      symbol,
-      name: `${symbol} Cash`,
-      quantity,
-      currentPrice,
-      value: quantity * currentPrice,
-    });
-  });
-
-  return assets;
-}
-
 const instrumentTypesMap: Record<number, string> = {
   1: "forex",
   2: "commodity",
@@ -863,18 +779,24 @@ export async function POST(request: NextRequest) {
       passphrase?: string;
       publicAddress?: string;
       network?: string;
-      baseUrl?: string;
-      sessionToken?: string;
-      connectionId?: string;
+      flexToken?: string;
+      flexQueryId?: string;
     };
     const platform = body.platform;
     const apiKey = String(body.apiKey ?? "").trim();
     const apiSecret = String(body.apiSecret ?? "").trim();
     const passphrase = String(body.passphrase ?? "").trim();
-    const connectionId = String(body.connectionId ?? "").trim();
+    const flexToken = String(body.flexToken ?? "").trim();
+    const flexQueryId = String(body.flexQueryId ?? "").trim();
 
     if (platform !== "binance" && platform !== "okx" && platform !== "mexc" && platform !== "ibkr" && platform !== "wallet" && platform !== "bitcoin" && platform !== "etoro") {
       return NextResponse.json({ error: "Unsupported platform." }, { status: 400 });
+    }
+    if (platform === "ibkr" && (!flexToken || !flexQueryId)) {
+      return NextResponse.json(
+        { error: "Flex Web Service Token dan Activity Flex Query ID wajib diisi untuk sync IBKR." },
+        { status: 400 },
+      );
     }
     if (platform !== "wallet" && platform !== "bitcoin" && platform !== "ibkr" && (!apiKey || !apiSecret || (platform === "okx" && !passphrase))) {
       return NextResponse.json({ error: "API credentials are required for manual sync." }, { status: 400 });
@@ -893,11 +815,7 @@ export async function POST(request: NextRequest) {
                 ? await syncWallet(String(body.publicAddress ?? ""), String(body.network ?? "ethereum"), apiKey)
                 : platform === "etoro"
                   ? await syncEtoro(apiKey, apiSecret)
-                  : await syncIbkr(
-                      String(body.publicAddress ?? ""),
-                      String(body.baseUrl ?? IBKR_GATEWAY_BASE_URL),
-                      String(body.sessionToken ?? "") || (connectionId ? request.cookies.get(ibkrSessionCookieName(connectionId))?.value ?? "" : ""),
-                    );
+                  : await syncIbkrFlex(flexToken, flexQueryId, await usdIdrRate());
 
     return NextResponse.json({ assets, syncedAt: new Date().toISOString() });
   } catch (error) {

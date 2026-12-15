@@ -166,6 +166,7 @@ function connectionFromDoc(id: string, data: DocumentData): AutoPortfolioConnect
     publicAddress: data.publicAddress ? String(data.publicAddress) : undefined,
     network: data.network ? String(data.network) : undefined,
     baseUrl: data.baseUrl ? String(data.baseUrl) : undefined,
+    flexQueryId: data.flexQueryId ? String(data.flexQueryId).trim() : undefined,
   };
 }
 

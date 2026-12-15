@@ -104,6 +104,7 @@ export type AutoPortfolioConnection = {
   publicAddress?: string;
   network?: string;
   baseUrl?: string;
+  flexQueryId?: string;
 };
 
 export type AutoPortfolioAsset = {
@@ -606,6 +607,7 @@ export function normalizePortfolioData(data: PortfolioData): PortfolioData {
         publicAddress: connection.publicAddress ? String(connection.publicAddress) : undefined,
         network: connection.network ? String(connection.network) : undefined,
         baseUrl: connection.baseUrl ? String(connection.baseUrl) : undefined,
+        flexQueryId: connection.flexQueryId ? String(connection.flexQueryId).trim() : undefined,
       })),
       assets: (data.autoPortfolio?.assets ?? []).map((asset) => ({
         id: String(asset.id ?? crypto.randomUUID()),

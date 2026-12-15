@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type SetStateAction } from "react";
-import { ExternalLink, Eye, KeyRound, Link2, Play, Plus, RefreshCw, Save, ShieldCheck, Trash2 } from "lucide-react";
+import { Eye, EyeOff, KeyRound, Link2, Plus, RefreshCw, Save, Trash2 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { formInputClass, formSelectClass } from "@/components/aegis/constants";
 import { usePortfolioContext } from "@/context/portfolio-context";
@@ -12,12 +12,12 @@ type CredentialDraft = {
   apiKey: string;
   apiSecret: string;
   passphrase: string;
-  sessionToken: string;
+  flexToken: string;
 };
 
-type MetadataField = "publicAddress" | "network" | "baseUrl";
+type MetadataField = "publicAddress" | "network" | "flexQueryId";
 
-const emptyCredentials: CredentialDraft = { apiKey: "", apiSecret: "", passphrase: "", sessionToken: "" };
+const emptyCredentials: CredentialDraft = { apiKey: "", apiSecret: "", passphrase: "", flexToken: "" };
 
 const platforms: Array<{
   id: AutoPortfolioPlatform;
@@ -28,7 +28,7 @@ const platforms: Array<{
   { id: "binance", label: "Binance", fields: ["apiKey", "apiSecret"] },
   { id: "okx", label: "OKX", fields: ["apiKey", "apiSecret", "passphrase"] },
   { id: "mexc", label: "MEXC", fields: ["apiKey", "apiSecret"] },
-  { id: "ibkr", label: "IBKR", fields: ["sessionToken"], metadataFields: ["publicAddress", "baseUrl"] },
+  { id: "ibkr", label: "IBKR (Flex Query)", fields: ["flexToken"], metadataFields: ["flexQueryId"] },
   { id: "bitcoin", label: "Bitcoin Wallet (BTC)", fields: [], metadataFields: ["publicAddress"] },
   { id: "wallet", label: "EVM / Crypto Wallet", fields: ["apiKey"], metadataFields: ["publicAddress", "network"] },
   { id: "etoro", label: "Etoro", fields: ["apiKey", "apiSecret"] },
@@ -119,13 +119,18 @@ export function AutoPortfolioPage({ data, onChange }: { data: PortfolioData; onC
       try {
         const secure = await getSecureCredentials("auto_portfolio", connection.id);
         if (secure) {
-          credentialDraft = secure as CredentialDraft;
+          credentialDraft = { ...emptyCredentials, ...secure };
           setCredentials((current) => ({ ...current, [connection.id]: credentialDraft }));
         }
       } catch {
         setStatus("Gagal mengambil credentials aman.");
         return;
       }
+    }
+
+    if (connection.platform === "ibkr" && !credentialDraft?.flexToken?.trim()) {
+      setStatus("Flex Web Service Token belum tersimpan. Klik Edit credentials untuk mengisinya.");
+      return;
     }
 
     setSyncingId(connection.id);
@@ -139,7 +144,7 @@ export function AutoPortfolioPage({ data, onChange }: { data: PortfolioData; onC
           connectionId: connection.id,
           publicAddress: connection.publicAddress,
           network: connection.network,
-          baseUrl: connection.baseUrl,
+          flexQueryId: connection.flexQueryId,
           ...credentialDraft,
         }),
       });
@@ -173,7 +178,7 @@ export function AutoPortfolioPage({ data, onChange }: { data: PortfolioData; onC
                   status: "active",
                   isVerified: true,
                   hasCredentials:
-                    connection.platform === "ibkr" || connection.platform === "bitcoin"
+                    connection.platform === "bitcoin"
                       ? false
                       : connection.platform === "wallet"
                         ? connection.hasCredentials
@@ -208,54 +213,21 @@ export function AutoPortfolioPage({ data, onChange }: { data: PortfolioData; onC
     }
   }
 
-  async function startIbkrGateway() {
-    setStatus("Menyalakan IBKR Gateway...");
-    try {
-      const response = await fetch("/api/auto-portfolio/ibkr/start", { method: "POST" });
-      const payload = (await response.json().catch(() => ({}))) as { message?: string; error?: string };
-      if (!response.ok) throw new Error(payload.error ?? "Gagal menyalakan IBKR Gateway.");
-      setStatus(payload.message ?? "IBKR Gateway sedang dinyalakan.");
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Gagal menyalakan IBKR Gateway.");
-    }
-  }
-
-  function openIbkrPortal(connection: AutoPortfolioConnection) {
-    window.open(connection.baseUrl ?? "https://localhost:5000", "_blank", "noopener,noreferrer");
-  }
-
-  async function captureIbkrSession(connection: AutoPortfolioConnection) {
-    setStatus("Mengambil session IBKR...");
-    try {
-      const response = await fetch("/api/auto-portfolio/ibkr/session", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ connectionId: connection.id, baseUrl: connection.baseUrl ?? "https://localhost:5000" }),
-      });
-      const payload = (await response.json().catch(() => ({}))) as { message?: string; error?: string };
-      if (!response.ok) throw new Error(payload.error ?? "Gagal mengambil session IBKR.");
-      onChange({
-        ...data,
-        autoPortfolio: {
-          ...data.autoPortfolio,
-          connections: connections.map((item) =>
-            item.id === connection.id
-              ? { ...item, status: "active", isVerified: true, lastError: undefined }
-              : item,
-          ),
-        },
-      });
-      setStatus(payload.message ?? "Session IBKR tersimpan.");
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Gagal mengambil session IBKR.";
-      onChange({
-        ...data,
-        autoPortfolio: {
-          ...data.autoPortfolio,
-          connections: connections.map((item) => (item.id === connection.id ? { ...item, status: "error", lastError: message } : item)),
-        },
-      });
-      setStatus(message);
+  function openEditor(connection: AutoPortfolioConnection) {
+    setEditing(connection);
+    if (connection.hasCredentials && !credentials[connection.id]) {
+      getSecureCredentials("auto_portfolio", connection.id)
+        .then((secure) => {
+          if (secure) {
+            setCredentials((current) => ({
+              ...current,
+              [connection.id]: { ...emptyCredentials, ...secure },
+            }));
+          }
+        })
+        .catch(() => {
+          // Keep empty draft if secure fetch fails
+        });
     }
   }
 
@@ -284,7 +256,6 @@ export function AutoPortfolioPage({ data, onChange }: { data: PortfolioData; onC
                 hasCredentials: false,
                 createdAt: new Date().toISOString(),
                 network: "ethereum",
-                baseUrl: "https://localhost:5000",
               })
             }
           >
@@ -320,28 +291,18 @@ export function AutoPortfolioPage({ data, onChange }: { data: PortfolioData; onC
               <p className="mt-1 text-xs text-zinc-500">
                 {connectionAssets.length} aset {connection.lastSyncedAt ? `- sync ${new Date(connection.lastSyncedAt).toLocaleString("id-ID")}` : "- belum sync"}
               </p>
+              {connection.platform === "ibkr" && connection.flexQueryId ? (
+                <p className="mt-1 font-mono text-xs text-zinc-400">Flex Query ID: {connection.flexQueryId}</p>
+              ) : null}
               {connection.lastError ? <p className="mt-3 rounded-md border border-rose-500/20 bg-rose-500/10 p-2 text-xs text-rose-200 whitespace-pre-wrap">{connection.lastError}</p> : null}
               <div className="mt-4 flex flex-wrap gap-2">
-                {connection.platform === "ibkr" ? (
-                  <>
-                    <button className="icon-button" title="Start Gateway" onClick={startIbkrGateway}>
-                      <Play size={15} />
-                    </button>
-                    <button className="icon-button" title="Buka Portal" onClick={() => openIbkrPortal(connection)}>
-                      <ExternalLink size={15} />
-                    </button>
-                    <button className="icon-button" title="Ambil Session" onClick={() => captureIbkrSession(connection)}>
-                      <ShieldCheck size={15} />
-                    </button>
-                  </>
-                ) : null}
                 <button className="icon-button text-amber-200" title="Sync" onClick={() => syncConnection(connection)} disabled={syncingId === connection.id}>
                   <RefreshCw size={15} />
                 </button>
                 <button className="icon-button" title="Detail" onClick={() => setSelectedConnectionId(connection.id)}>
                   <Eye size={15} />
                 </button>
-                <button className="icon-button" title="Edit credentials" onClick={() => setEditing(connection)}>
+                <button className="icon-button" title="Edit credentials" onClick={() => openEditor(connection)}>
                   <KeyRound size={15} />
                 </button>
                 <button className="icon-button text-rose-300" title="Delete" onClick={() => deleteConnection(connection.id)}>
@@ -397,6 +358,7 @@ export function AutoPortfolioPage({ data, onChange }: { data: PortfolioData; onC
 
       {editing ? (
         <ConnectionEditor
+          key={editing.id}
           connection={editing}
           credentials={credentials[editing.id] ?? emptyCredentials}
           onCancel={() => setEditing(null)}
@@ -419,13 +381,16 @@ function ConnectionEditor({
   onSave: (connection: AutoPortfolioConnection, credentials: CredentialDraft) => void;
 }) {
   const [draft, setDraft] = useState(connection);
-  const [credentialDraft, setCredentialDraft] = useState(credentials);
+  const [credentialEdits, setCredentialEdits] = useState<Partial<CredentialDraft>>({});
+  const [showPasswordFields, setShowPasswordFields] = useState<Record<string, boolean>>({});
+  const [validationError, setValidationError] = useState("");
+  const credentialDraft: CredentialDraft = { ...credentials, ...credentialEdits };
   const platform = platforms.find((item) => item.id === draft.platform) ?? platforms[0];
   const isBitcoinMode = draft.platform === "bitcoin" || (draft.platform === "wallet" && draft.network === "bitcoin");
   const requiresCredentials = draft.platform !== "wallet" && draft.platform !== "bitcoin" || (draft.platform === "wallet" && draft.network !== "bitcoin" && credentialDraft.apiKey.trim() !== "");
   const hasCredentials =
     draft.platform === "ibkr"
-      ? credentialDraft.sessionToken.trim() !== ""
+      ? credentialDraft.flexToken.trim() !== ""
       : draft.platform === "bitcoin" || (draft.platform === "wallet" && draft.network === "bitcoin")
         ? false
         : draft.platform === "wallet"
@@ -437,8 +402,8 @@ function ConnectionEditor({
       ...current,
       platform: nextPlatform,
       network: current.network ?? "ethereum",
-      baseUrl: current.baseUrl ?? "https://localhost:5000",
     }));
+    setValidationError("");
   }
 
   function credentialLabel(field: keyof CredentialDraft) {
@@ -451,8 +416,41 @@ function ConnectionEditor({
       if (draft.platform === "etoro") return "User Key (x-user-key)";
       return "Secret Key";
     }
-    if (field === "sessionToken") return "IBKR JSESSIONID / session token";
+    if (field === "flexToken") return "Flex Web Service Token";
     return "Passphrase";
+  }
+
+  function handleSave() {
+    if (draft.platform === "ibkr") {
+      const cleanQueryId = (draft.flexQueryId ?? "").trim();
+      if (!/^\d{7}$/.test(cleanQueryId)) {
+        setValidationError("Activity Flex Query ID harus 7 digit angka.");
+        return;
+      }
+      if (!credentialDraft.flexToken.trim()) {
+        setValidationError("Flex Web Service Token wajib diisi.");
+        return;
+      }
+      onSave(
+        {
+          ...draft,
+          flexQueryId: cleanQueryId,
+          hasCredentials: true,
+          status: draft.status,
+        },
+        credentialDraft,
+      );
+      return;
+    }
+
+    onSave(
+      {
+        ...draft,
+        hasCredentials: requiresCredentials ? hasCredentials : false,
+        status: hasCredentials ? draft.status : "pending",
+      },
+      credentialDraft,
+    );
   }
 
   return (
@@ -466,6 +464,11 @@ function ConnectionEditor({
           <button className="ghost-button" onClick={onCancel}>Close</button>
         </div>
         <div className="grid gap-4 p-5">
+          {validationError ? (
+            <div className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+              {validationError}
+            </div>
+          ) : null}
           <label className="text-sm text-zinc-400">
             Platform
             <select value={draft.platform} onChange={(event) => updatePlatform(event.target.value as AutoPortfolioPlatform)} className={formSelectClass}>
@@ -478,11 +481,9 @@ function ConnectionEditor({
           </label>
           {platform.metadataFields?.includes("publicAddress") ? (
             <label className="text-sm text-zinc-400">
-              {draft.platform === "ibkr"
-                ? "IBKR Account ID"
-                : isBitcoinMode
-                  ? "Bitcoin Address (1 atau beberapa, pisahkan koma / baris baru)"
-                  : "Wallet Address"}
+              {isBitcoinMode
+                ? "Bitcoin Address (1 atau beberapa, pisahkan koma / baris baru)"
+                : "Wallet Address"}
               {isBitcoinMode ? (
                 <>
                   <textarea
@@ -501,7 +502,7 @@ function ConnectionEditor({
                   value={draft.publicAddress ?? ""}
                   onChange={(event) => setDraft((current) => ({ ...current, publicAddress: event.target.value }))}
                   className={formInputClass}
-                  placeholder={draft.platform === "ibkr" ? "U20334846" : "0x..."}
+                  placeholder="0x..."
                 />
               )}
             </label>
@@ -518,33 +519,68 @@ function ConnectionEditor({
               </select>
             </label>
           ) : null}
-          {platform.metadataFields?.includes("baseUrl") ? (
+          {platform.metadataFields?.includes("flexQueryId") ? (
             <label className="text-sm text-zinc-400">
-              Gateway Base URL
+              Activity Flex Query ID
               <input
-                value={draft.baseUrl ?? "http://localhost:5000"}
-                onChange={(event) => setDraft((current) => ({ ...current, baseUrl: event.target.value }))}
-                className={formInputClass}
-                placeholder="http://localhost:5000"
+                type="text"
+                inputMode="numeric"
+                maxLength={7}
+                value={draft.flexQueryId ?? ""}
+                onChange={(event) => {
+                  const digits = event.target.value.replace(/\D/g, "").slice(0, 7);
+                  setDraft((current) => ({ ...current, flexQueryId: digits }));
+                  setValidationError("");
+                }}
+                className={formInputClass + " font-mono"}
+                placeholder="1234567"
               />
+              <span className="mt-1.5 block text-xs text-zinc-500">
+                Masukkan 7 digit ID dari Activity Flex Query (pastikan format output di IBKR diatur ke XML dan menyertakan Open Positions &amp; Cash Report).
+              </span>
             </label>
           ) : null}
-          {(!isBitcoinMode ? platform.fields : []).map((field) => (
-            <label key={field} className="text-sm text-zinc-400">
-              {credentialLabel(field)}
-              <input
-                type={field === "apiKey" ? "text" : "password"}
-                value={credentialDraft[field]}
-                onChange={(event) => setCredentialDraft((current) => ({ ...current, [field]: event.target.value }))}
-                className={formInputClass}
-                autoComplete="off"
-              />
-            </label>
-          ))}
+          {(!isBitcoinMode ? platform.fields : []).map((field) => {
+            const isPasswordField = field !== "apiKey";
+            const isVisible = Boolean(showPasswordFields[field]);
+            return (
+              <label key={field} className="text-sm text-zinc-400">
+                {credentialLabel(field)}
+                <div className="relative mt-2">
+                  <input
+                    type={isPasswordField && !isVisible ? "password" : "text"}
+                    value={credentialDraft[field]}
+                    onChange={(event) => {
+                      setCredentialEdits((current) => ({ ...current, [field]: event.target.value }));
+                      setValidationError("");
+                    }}
+                    className={formInputClass.replace("mt-2 ", "") + (isPasswordField ? " pr-10" : "")}
+                    autoComplete="off"
+                    placeholder={field === "flexToken" ? "Masukkan Flex Web Service Token" : undefined}
+                  />
+                  {isPasswordField ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowPasswordFields((current) => ({ ...current, [field]: !current[field] }))}
+                      aria-label={isVisible ? `Hide ${credentialLabel(field)}` : `Show ${credentialLabel(field)}`}
+                      className="absolute inset-y-0 right-0 flex items-center px-3 text-zinc-400 hover:text-zinc-200"
+                    >
+                      {isVisible ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  ) : null}
+                </div>
+                {field === "flexToken" ? (
+                  <span className="mt-1.5 block text-xs text-zinc-500">
+                    Didapat dari IBKR Client Portal → Performance &amp; Reports → Flex Queries → Configure Flex Web Service.
+                  </span>
+                ) : null}
+              </label>
+            );
+          })}
         </div>
         <div className="flex justify-end gap-3 border-t border-white/10 px-5 py-4">
           <button className="ghost-button" onClick={onCancel}>Cancel</button>
-          <button className="primary-button" onClick={() => onSave({ ...draft, hasCredentials: requiresCredentials ? hasCredentials : false, status: hasCredentials ? draft.status : "pending" }, credentialDraft)}>
+          <button className="primary-button" onClick={handleSave}>
             <Save size={16} /> Save
           </button>
         </div>

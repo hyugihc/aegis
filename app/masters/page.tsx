@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
 
 export default function MastersRoute() {
-  redirect("/settings");
+  redirect("/settings?tab=masters");
 }

@@ -9,6 +9,20 @@
   --aegis-rose: #fb7185;
 }
 
+html.light {
+  --background: #faf6f0;
+  --foreground: #1c1917;
+  --aegis-amber: #d97706;
+  --aegis-amber-strong: #b45309;
+  --aegis-emerald: #059669;
+  --aegis-rose: #e11d48;
+  color-scheme: light;
+}
+
+html.dark {
+  color-scheme: dark;
+}
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -27,6 +41,37 @@ body {
     radial-gradient(120% 100% at 50% 0%, #121212 0%, #0a0a0a 58%, #050505 100%);
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
+}
+
+html.light body {
+  background:
+    linear-gradient(180deg, rgba(245, 158, 11, 0.14), rgba(234, 88, 12, 0.04) 16rem, transparent 34rem),
+    radial-gradient(120% 100% at 50% 0%, #fffdf9 0%, #faf5ec 55%, #f2e8d9 100%);
+  color: var(--foreground);
+}
+
+.aegis-brand-text {
+  background: linear-gradient(90deg, #fef3c7 0%, #fbbf24 50%, #d97706 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0 20px rgba(251, 191, 36, 0.3));
+}
+
+html.light .aegis-brand-text {
+  background: linear-gradient(90deg, #92400e 0%, #d97706 50%, #ea580c 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 2px 10px rgba(217, 119, 6, 0.22));
+}
+
+.aegis-hero-surface {
+  background: linear-gradient(135deg, rgba(24, 24, 27, 0.98), rgba(9, 9, 11, 0.98));
+}
+
+html.light .aegis-hero-surface {
+  background: linear-gradient(135deg, rgba(255, 251, 244, 0.98), rgba(254, 243, 226, 0.96));
 }
 
 button,
@@ -429,4 +474,219 @@ textarea {
     transform: translate3d(1.5rem, -3.5rem, 0) scale(1.08) rotate(7deg);
     opacity: 0;
   }
+}
+
+/* ============================================================================
+   AEGIS LIGHT FORGE THEME OVERRIDES
+   Preserves molten amber/fire identity across light surfaces and controls
+   ============================================================================ */
+
+html.light .glass-panel {
+  border-color: rgba(180, 83, 9, 0.16);
+  background: rgba(255, 252, 247, 0.9);
+  box-shadow:
+    0 18px 46px -34px rgba(180, 83, 9, 0.28),
+    0 2px 10px -4px rgba(28, 25, 23, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+html.light header {
+  background: rgba(255, 251, 244, 0.85) !important;
+  border-color: rgba(180, 83, 9, 0.14) !important;
+}
+
+html.light footer {
+  background: rgba(250, 244, 234, 0.78) !important;
+  border-color: rgba(180, 83, 9, 0.14) !important;
+}
+
+html.light .primary-button {
+  border-color: rgba(180, 83, 9, 0.6);
+  background: linear-gradient(180deg, #f59e0b, #ea580c);
+  color: #ffffff !important;
+  box-shadow: 0 8px 20px -10px rgba(234, 88, 12, 0.75);
+}
+
+html.light .primary-button:hover {
+  background: linear-gradient(180deg, #d97706, #c2410c);
+  color: #ffffff !important;
+}
+
+html.light .secondary-button,
+html.light .ghost-button,
+html.light .icon-button {
+  border-color: rgba(120, 53, 15, 0.18);
+  background: rgba(255, 255, 255, 0.85);
+  color: #44403c;
+}
+
+html.light .secondary-button:hover,
+html.light .ghost-button:hover,
+html.light .icon-button:hover {
+  border-color: rgba(217, 119, 6, 0.45);
+  background: #fff7ed;
+  color: #1c1917;
+}
+
+html.light .nav-item,
+html.light .top-nav-item,
+html.light .portfolio-nav-link,
+html.light .portfolio-mobile-link {
+  color: #57534e;
+}
+
+html.light .nav-item:hover,
+html.light .top-nav-item:hover,
+html.light .portfolio-nav-link:hover,
+html.light .portfolio-mobile-link:hover {
+  background: rgba(217, 119, 6, 0.08);
+  color: #1c1917;
+}
+
+html.light .nav-active,
+html.light .top-nav-active {
+  border-color: rgba(217, 119, 6, 0.42);
+  background: rgba(245, 158, 11, 0.14);
+  color: #9a3412;
+}
+
+html.light .portfolio-nav-active,
+html.light .portfolio-mobile-active {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+  box-shadow: 0 0 18px -6px rgba(217, 119, 6, 0.35);
+}
+
+html.light .top-nav-scroll {
+  border-color: rgba(180, 83, 9, 0.16);
+  background: rgba(255, 255, 255, 0.72);
+}
+
+html.light .badge {
+  border-color: rgba(120, 53, 15, 0.18);
+  color: #44403c;
+}
+
+html.light .badge-green {
+  border-color: rgba(5, 150, 105, 0.35);
+  background: rgba(16, 185, 129, 0.12);
+  color: #065f46;
+}
+
+html.light .badge-muted {
+  background: rgba(231, 229, 228, 0.9);
+  color: #57534e;
+}
+
+html.light .login-fire-tongue {
+  mix-blend-mode: multiply;
+  opacity: 0.45;
+}
+
+/* Utility contrast adaptation for Light Forge across all pages */
+html.light .bg-\[\#0a0a0a\],
+html.light .bg-\[\#050505\] {
+  background-color: var(--background) !important;
+  color: var(--foreground) !important;
+}
+
+html.light .bg-zinc-950,
+html.light .bg-zinc-950\/90,
+html.light .bg-zinc-950\/80,
+html.light .bg-zinc-950\/75,
+html.light .bg-zinc-950\/40,
+html.light .bg-zinc-900,
+html.light .bg-zinc-900\/90,
+html.light .bg-zinc-800\/40 {
+  background-color: rgba(255, 255, 255, 0.92) !important;
+  color: #1c1917;
+}
+
+html.light .bg-black\/20,
+html.light .bg-black\/25,
+html.light .bg-black\/30,
+html.light .bg-black\/40,
+html.light .bg-black\/50 {
+  background-color: rgba(245, 238, 226, 0.72) !important;
+}
+
+html.light .bg-white\/5,
+html.light .bg-white\/\[0\.02\],
+html.light .bg-white\/\[0\.03\],
+html.light .bg-white\/\[0\.04\],
+html.light .bg-white\/\[0\.015\] {
+  background-color: rgba(180, 83, 9, 0.045) !important;
+}
+
+html.light .bg-white\/10 {
+  background-color: rgba(180, 83, 9, 0.09) !important;
+}
+
+html.light .border-white\/5,
+html.light .border-white\/10,
+html.light .border-white\/15,
+html.light .border-white\/20,
+html.light .border-zinc-700 {
+  border-color: rgba(120, 53, 15, 0.16) !important;
+}
+
+html.light .divide-white\/5 > :not(:last-child),
+html.light .divide-white\/10 > :not(:last-child) {
+  border-color: rgba(120, 53, 15, 0.12) !important;
+}
+
+html.light .text-white {
+  color: #1c1917 !important;
+}
+
+html.light .primary-button .text-white,
+html.light .primary-button.text-white,
+html.light .bg-amber-500 .text-white,
+html.light .bg-orange-500 .text-white {
+  color: #ffffff !important;
+}
+
+html.light .text-zinc-100,
+html.light .text-zinc-200 {
+  color: #292524 !important;
+}
+
+html.light .text-zinc-300 {
+  color: #44403c !important;
+}
+
+html.light .text-zinc-400 {
+  color: #57534e !important;
+}
+
+html.light .text-zinc-500 {
+  color: #78716c !important;
+}
+
+html.light .text-amber-100,
+html.light .text-amber-200,
+html.light .text-amber-300 {
+  color: #b45309 !important;
+}
+
+html.light .text-amber-400 {
+  color: #d97706 !important;
+}
+
+html.light .text-emerald-200,
+html.light .text-emerald-300,
+html.light .text-emerald-400 {
+  color: #047857 !important;
+}
+
+html.light .text-rose-100,
+html.light .text-rose-200,
+html.light .text-rose-300,
+html.light .text-rose-400 {
+  color: #be123c !important;
+}
+
+html.light select option {
+  background-color: #fffdf9;
+  color: #1c1917;
 }

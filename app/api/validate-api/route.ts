@@ -78,7 +78,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true, message: "Metals.dev API key is valid" });
     }
 
-    if (service === "coingecko") {
+    if (service === "coingecko" || service === "coinGecko") {
       const url = new URL("https://api.coingecko.com/api/v3/ping");
       const res = await fetch(url, {
         headers: { "x-cg-demo-api-key": apiKey },
@@ -88,6 +88,18 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ success: false, error: `Invalid API key or CoinGecko error (Status ${res.status})` });
       }
       return NextResponse.json({ success: true, message: "CoinGecko API key is valid" });
+    }
+
+    if (service === "twelveData") {
+      const url = new URL("https://api.twelvedata.com/price");
+      url.searchParams.set("symbol", "AAPL");
+      url.searchParams.set("apikey", apiKey);
+      const res = await fetch(url, { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok || data.status === "error" || !data.price) {
+        return NextResponse.json({ success: false, error: data.message || "Invalid Twelve Data API key" });
+      }
+      return NextResponse.json({ success: true, message: "Twelve Data API key is valid" });
     }
 
     if (service === "coinMarketCap") {

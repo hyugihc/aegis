@@ -39,12 +39,25 @@ export function getHoldingLabels(settings: any): Array<{ id: string; name: strin
   ];
 }
 
+export type PriceSourceType =
+  | "auto"
+  | "fiat_fx"
+  | "manual"
+  | "coingecko"
+  | "coinmarketcap"
+  | "binance_public"
+  | "twelve_data"
+  | "alpha_vantage"
+  | "finnhub"
+  | "metals_dev"
+  | "yahoo_finance";
+
 export type MasterItem = {
   id: string;
   name: string;
   symbol?: string;
   type?: string;
-  priceSource?: "auto" | "coingecko" | "coinmarketcap" | "alpha_vantage" | "finnhub" | "metals_dev" | "yahoo_finance";
+  priceSource?: PriceSourceType;
   priceTicker?: string;
   priceUnit?: "toz" | "g" | "kg";
 };
@@ -63,7 +76,7 @@ export type Holding = {
   platform: string;
   investmentType: string;
   notes: string;
-  source: "manual" | "binance" | "okx" | "mexc" | "ibkr" | "wallet" | "etoro";
+  source: "manual" | "binance" | "okx" | "mexc" | "ibkr" | "wallet" | "bitcoin" | "etoro";
   externalId?: string;
   autoPortfolioAssetId?: string;
 };
@@ -76,7 +89,7 @@ export type HoldingSnapshot = {
   useCalculated: boolean;
 };
 
-export type AutoPortfolioPlatform = "binance" | "okx" | "mexc" | "ibkr" | "wallet" | "etoro";
+export type AutoPortfolioPlatform = "binance" | "okx" | "mexc" | "ibkr" | "wallet" | "bitcoin" | "etoro";
 
 export type AutoPortfolioConnection = {
   id: string;
@@ -307,12 +320,14 @@ export type PortfolioData = {
     currency: "IDR";
   };
   settings: {
+    theme?: "dark" | "light";
     priceServices: {
       alphaVantageApiKey: string;
       finnhubApiKey: string;
       metalsDevApiKey: string;
       coinGeckoApiKey: string;
       coinMarketCapApiKey: string;
+      twelveDataApiKey: string;
       marketTileSymbols: string[];
     };
     weeklyReminderEnabled: boolean;
@@ -342,6 +357,8 @@ export type PortfolioData = {
     createdAt: string;
     expiresAt?: string;
     active: boolean;
+    hideValues?: boolean;
+    lastPublishedAt?: string;
   }>;
   holdings: Holding[];
   snapshots: Snapshot[];
@@ -377,12 +394,14 @@ export const masterKeys: string[] = [
 export const emptyPortfolio = (): PortfolioData => ({
   profile: { displayName: "Aegis User", email: "local@aegis.dev", currency: "IDR" },
   settings: {
+    theme: undefined,
     priceServices: {
       alphaVantageApiKey: DEFAULT_ALPHA_VANTAGE_API_KEY,
       finnhubApiKey: DEFAULT_FINNHUB_API_KEY,
       metalsDevApiKey: DEFAULT_METALS_DEV_API_KEY,
       coinGeckoApiKey: DEFAULT_COINGECKO_API_KEY,
       coinMarketCapApiKey: DEFAULT_COINMARKETCAP_API_KEY,
+      twelveDataApiKey: "",
       marketTileSymbols: ["VWRA", "PAXG", "BTC"],
     },
     weeklyReminderEnabled: false,
@@ -430,7 +449,7 @@ export const emptyPortfolio = (): PortfolioData => ({
     assets: [
       { id: "bitcoin", name: "Bitcoin", symbol: "BTC", type: "crypto", priceSource: "coingecko", priceTicker: "bitcoin" },
       { id: "voo", name: "VOO", symbol: "VOO", type: "stock", priceSource: "finnhub", priceTicker: "VOO" },
-      { id: "usd", name: "USD", symbol: "USD", type: "currency" },
+      { id: "usd", name: "USD", symbol: "USD", type: "currency", priceSource: "fiat_fx", priceTicker: "USD" },
       { id: "gld", name: "GLD", symbol: "GLD", type: "commodity", priceSource: "finnhub", priceTicker: "GLD" },
     ],
     platforms: [
@@ -545,8 +564,12 @@ export function normalizePortfolioData(data: PortfolioData): PortfolioData {
           symbol: item.symbol ? String(item.symbol).trim() : "",
           type: item.type ? String(item.type).trim() : "",
           priceSource:
+            item.priceSource === "fiat_fx" ||
+            item.priceSource === "manual" ||
             item.priceSource === "coingecko" ||
             item.priceSource === "coinmarketcap" ||
+            item.priceSource === "binance_public" ||
+            item.priceSource === "twelve_data" ||
             item.priceSource === "alpha_vantage" ||
             item.priceSource === "finnhub" ||
             item.priceSource === "metals_dev" ||
@@ -568,7 +591,7 @@ export function normalizePortfolioData(data: PortfolioData): PortfolioData {
     autoPortfolio: {
       connections: (data.autoPortfolio?.connections ?? []).map((connection) => ({
         id: String(connection.id ?? crypto.randomUUID()),
-        platform: ["binance", "okx", "mexc", "ibkr", "wallet", "etoro"].includes(String(connection.platform))
+        platform: ["binance", "okx", "mexc", "ibkr", "wallet", "bitcoin", "etoro"].includes(String(connection.platform))
           ? connection.platform
           : "binance",
         label: String(connection.label ?? ""),
@@ -587,7 +610,7 @@ export function normalizePortfolioData(data: PortfolioData): PortfolioData {
       assets: (data.autoPortfolio?.assets ?? []).map((asset) => ({
         id: String(asset.id ?? crypto.randomUUID()),
         connectionId: String(asset.connectionId ?? ""),
-        platform: ["binance", "okx", "mexc", "ibkr", "wallet", "etoro"].includes(String(asset.platform)) ? asset.platform : "binance",
+        platform: ["binance", "okx", "mexc", "ibkr", "wallet", "bitcoin", "etoro"].includes(String(asset.platform)) ? asset.platform : "binance",
         assetType: String(asset.assetType ?? "spot"),
         symbol: String(asset.symbol ?? "").trim().toUpperCase(),
         name: String(asset.name ?? ""),
@@ -633,6 +656,7 @@ export function normalizePortfolioData(data: PortfolioData): PortfolioData {
     settings: {
       ...defaults.settings,
       ...(data.settings ?? {}),
+      theme: data.settings?.theme === "light" || data.settings?.theme === "dark" ? data.settings.theme : undefined,
       priceServices: {
         ...defaults.settings.priceServices,
         ...(data.settings?.priceServices ?? {}),
@@ -640,6 +664,7 @@ export function normalizePortfolioData(data: PortfolioData): PortfolioData {
         metalsDevApiKey: String(data.settings?.priceServices?.metalsDevApiKey ?? defaults.settings.priceServices.metalsDevApiKey),
         coinGeckoApiKey: String(data.settings?.priceServices?.coinGeckoApiKey ?? defaults.settings.priceServices.coinGeckoApiKey),
         coinMarketCapApiKey: String(data.settings?.priceServices?.coinMarketCapApiKey ?? defaults.settings.priceServices.coinMarketCapApiKey),
+        twelveDataApiKey: String(data.settings?.priceServices?.twelveDataApiKey ?? defaults.settings.priceServices.twelveDataApiKey),
         marketTileSymbols: Array.isArray(data.settings?.priceServices?.marketTileSymbols)
           ? data.settings.priceServices.marketTileSymbols.map(String).map((symbol) => symbol.trim().toUpperCase()).filter(Boolean)
           : defaults.settings.priceServices.marketTileSymbols,
@@ -675,6 +700,8 @@ export function normalizePortfolioData(data: PortfolioData): PortfolioData {
       createdAt: String(token.createdAt ?? new Date().toISOString()),
       expiresAt: token.expiresAt ? String(token.expiresAt) : undefined,
       active: Boolean(token.active ?? true),
+      hideValues: Boolean(token.hideValues ?? false),
+      lastPublishedAt: token.lastPublishedAt ? String(token.lastPublishedAt) : undefined,
     })).filter((token) => token.token.trim()),
     masters,
   };
@@ -690,6 +717,7 @@ function sourceFromPlatform(platform: string): Holding["source"] {
   if (value.includes("okx")) return "okx";
   if (value.includes("mexc")) return "mexc";
   if (value.includes("ibkr")) return "ibkr";
+  if (value.includes("bitcoin") || value === "btc") return "bitcoin";
   if (value.includes("wallet")) return "wallet";
   if (value.includes("etoro")) return "etoro";
   return "manual";

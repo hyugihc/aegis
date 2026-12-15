@@ -2,10 +2,38 @@
 
 import { SetStateAction, useState } from "react";
 import type React from "react";
-import { AlertCircle, Bell, Brain, CheckCircle2, Database, Globe2, KeyRound, Loader2, RefreshCw, Settings, Share2, Lock, Eye, EyeOff, Trash2, Cpu, Copy, Check } from "lucide-react";
+import {
+  AlertCircle,
+  Archive,
+  Bell,
+  Brain,
+  Check,
+  CheckCircle2,
+  Copy,
+  Cpu,
+  Database,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Flame,
+  Globe2,
+  KeyRound,
+  Loader2,
+  Lock,
+  Moon,
+  RefreshCw,
+  Settings,
+  Share2,
+  Shield,
+  Sun,
+  Trash2,
+} from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { formInputClass } from "@/components/aegis/constants";
 import { ShareManagerPage } from "@/components/aegis/share-page";
+import { MasterDataPage } from "@/components/aegis/master-data-page";
+import { BackupRestorePanel } from "@/components/aegis/backup-restore-panel";
+import { usePortfolioContext } from "@/context/portfolio-context";
 import {
   DEFAULT_ALPHA_VANTAGE_API_KEY,
   DEFAULT_FINNHUB_API_KEY,
@@ -14,34 +42,82 @@ import {
   DEFAULT_COINMARKETCAP_API_KEY,
   type PortfolioData,
 } from "@/lib/portfolio";
-import { MasterDataPage } from "./master-data-page";
+import { AEGIS_MCP_TOOLS } from "@/lib/mcp/tool-definitions";
 import { firebaseAuth } from "@/lib/firebase";
 import { updatePassword, linkWithCredential, EmailAuthProvider, signOut } from "firebase/auth";
 import { deleteAllUserData, clearLocalStorageForUser } from "@/lib/firestore-portfolio";
 
 type ValidationState = { loading: boolean; success?: boolean; message?: string };
-type SettingsTab = "general" | "prices" | "ai" | "mcp" | "share" | "masters";
+export type SettingsTab =
+  | "general"
+  | "masters"
+  | "backup"
+  | "prices"
+  | "ai"
+  | "mcp"
+  | "share"
+  | "account";
 
-const tabs: Array<{ id: SettingsTab; label: string; Icon: typeof Settings }> = [
-  { id: "general", label: "General", Icon: Settings },
-  { id: "prices", label: "Price APIs", Icon: Globe2 },
-  { id: "ai", label: "AI Analyst", Icon: Brain },
-  { id: "mcp", label: "Claude / MCP", Icon: Cpu },
-  { id: "share", label: "Share Links", Icon: Share2 },
-  { id: "masters", label: "Master Data", Icon: Database },
+type McpClientType = "claude" | "gemini" | "chatgpt";
+
+const navGroups: Array<{
+  group: string;
+  items: Array<{ id: SettingsTab; label: string; desc: string; Icon: typeof Settings }>;
+}> = [
+  {
+    group: "Workspace",
+    items: [
+      { id: "general", label: "General & Theme", desc: "Tampilan Light/Dark & notifikasi", Icon: Settings },
+      { id: "masters", label: "Master Data", desc: "Assets, API harga & kategori", Icon: Database },
+      { id: "backup", label: "Backup & Restore", desc: "Ekspor ZIP/JSON & restore point", Icon: Archive },
+    ],
+  },
+  {
+    group: "Integrations",
+    items: [
+      { id: "prices", label: "Price APIs", desc: "Provider harga gratis & API key", Icon: Globe2 },
+      { id: "ai", label: "AI Analyst", desc: "Model AI internal tab DSS", Icon: Brain },
+      { id: "mcp", label: "AI Connectors (MCP)", desc: "Claude, Gemini & ChatGPT", Icon: Cpu },
+      { id: "share", label: "Share Portfolio", desc: "Link publik read-only", Icon: Share2 },
+    ],
+  },
+  {
+    group: "Account",
+    items: [
+      { id: "account", label: "Security & Account", desc: "Password & hapus data akun", Icon: Shield },
+    ],
+  },
 ];
 
-export function SettingsPage({ data, onChange, userId }: { data: PortfolioData; onChange: (next: SetStateAction<PortfolioData>) => void; userId?: string }) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>("general");
+export function SettingsPage({
+  data,
+  onChange,
+  userId,
+  initialTab = "general",
+}: {
+  data: PortfolioData;
+  onChange: (next: SetStateAction<PortfolioData>) => void;
+  userId?: string;
+  initialTab?: SettingsTab;
+}) {
+  const { theme, setTheme } = usePortfolioContext();
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const [mcpClient, setMcpClient] = useState<McpClientType>("claude");
+  const [includeKeyInUrl, setIncludeKeyInUrl] = useState(false);
+  const [mcpTestState, setMcpTestState] = useState<{ loading: boolean; ok?: boolean; message?: string }>({
+    loading: false,
+  });
+
   const [validation, setValidation] = useState<Record<string, ValidationState>>({
     alphaVantage: { loading: false },
     finnhub: { loading: false },
     metalsDev: { loading: false },
     coinGecko: { loading: false },
     coinMarketCap: { loading: false },
+    twelveData: { loading: false },
   });
 
-  const maskValue = (value: string) => value === "[SECURE]" ? "••••••••••••••••" : value;
+  const maskValue = (value: string) => (value === "[SECURE]" ? "••••••••••••••••" : value);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [showMcpKey, setShowMcpKey] = useState(false);
 
@@ -60,7 +136,7 @@ export function SettingsPage({ data, onChange, userId }: { data: PortfolioData; 
     updateMcpSetting("apiKey", newKey);
   }
 
-  function updateMcpSetting(field: "enabled" | "apiKey", value: any) {
+  function updateMcpSetting(field: "enabled" | "apiKey", value: boolean | string) {
     onChange((current) => ({
       ...current,
       settings: {
@@ -75,13 +151,20 @@ export function SettingsPage({ data, onChange, userId }: { data: PortfolioData; 
   }
 
   async function validateApiKey(service: string, key: string) {
-    const currentKey = key || (
-      service === "alphaVantage" ? DEFAULT_ALPHA_VANTAGE_API_KEY :
-      service === "finnhub" ? DEFAULT_FINNHUB_API_KEY :
-      service === "metalsDev" ? DEFAULT_METALS_DEV_API_KEY :
-      service === "coinGecko" ? DEFAULT_COINGECKO_API_KEY :
-      DEFAULT_COINMARKETCAP_API_KEY
-    );
+    const currentKey =
+      key ||
+      (service === "alphaVantage"
+        ? DEFAULT_ALPHA_VANTAGE_API_KEY
+        : service === "finnhub"
+          ? DEFAULT_FINNHUB_API_KEY
+          : service === "metalsDev"
+            ? DEFAULT_METALS_DEV_API_KEY
+            : service === "coinGecko"
+              ? DEFAULT_COINGECKO_API_KEY
+              : service === "coinMarketCap"
+                ? DEFAULT_COINMARKETCAP_API_KEY
+                : "");
+
     setValidation((prev) => ({ ...prev, [service]: { loading: true } }));
 
     try {
@@ -100,7 +183,10 @@ export function SettingsPage({ data, onChange, userId }: { data: PortfolioData; 
         },
       }));
     } catch {
-      setValidation((prev) => ({ ...prev, [service]: { loading: false, success: false, message: "Validation service unavailable" } }));
+      setValidation((prev) => ({
+        ...prev,
+        [service]: { loading: false, success: false, message: "Validation service unavailable" },
+      }));
     }
   }
 
@@ -117,370 +203,802 @@ export function SettingsPage({ data, onChange, userId }: { data: PortfolioData; 
     }));
   }
 
+  const origin = typeof window !== "undefined" ? window.location.origin : "https://your-domain.vercel.app";
+  const resolvedUid = userId || data.profile.email || "user";
+  const mcpKey = data.settings.mcp?.apiKey || "";
+  const mcpEndpointUrl = `${origin}/api/mcp?userId=${encodeURIComponent(resolvedUid)}${
+    includeKeyInUrl && mcpKey ? `&key=${encodeURIComponent(mcpKey)}` : ""
+  }`;
+  const openApiSchemaUrl = `${origin}/api/mcp/openapi?userId=${encodeURIComponent(resolvedUid)}${
+    includeKeyInUrl && mcpKey ? `&key=${encodeURIComponent(mcpKey)}` : ""
+  }`;
+
+  const geminiCliConfig = JSON.stringify(
+    {
+      mcpServers: {
+        "aegis-portfolio": {
+          httpUrl: `${origin}/api/mcp?userId=${encodeURIComponent(resolvedUid)}`,
+          headers: mcpKey ? { Authorization: `Bearer ${mcpKey}` } : {},
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  const claudeDesktopConfig = JSON.stringify(
+    {
+      mcpServers: {
+        "aegis-portfolio": {
+          command: "npx",
+          args: [
+            "-y",
+            "mcp-remote",
+            `${origin}/api/mcp?userId=${encodeURIComponent(resolvedUid)}`,
+            ...(mcpKey ? ["--header", `Authorization: Bearer ${mcpKey}`] : []),
+          ],
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  async function testMcpConnection() {
+    setMcpTestState({ loading: true });
+    try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (mcpKey) headers.Authorization = `Bearer ${mcpKey}`;
+
+      const initRes = await fetch(mcpEndpointUrl, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "aegis-ui", version: "1.0" } },
+        }),
+      });
+      const initJson = await initRes.json();
+
+      const callRes = await fetch(mcpEndpointUrl, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: { name: "aegis_get_portfolio_summary", arguments: {} },
+        }),
+      });
+      const callJson = await callRes.json();
+      const isError = Boolean(callJson?.result?.isError || callJson?.error);
+      const firstText = callJson?.result?.content?.[0]?.text || "";
+
+      if (isError) {
+        setMcpTestState({
+          loading: false,
+          ok: false,
+          message: firstText || callJson?.error?.message || "MCP test gagal.",
+        });
+      } else {
+        setMcpTestState({
+          loading: false,
+          ok: true,
+          message: `Terhubung (${initJson?.result?.serverInfo?.name || "aegis-mcp"} v${initJson?.result?.serverInfo?.version || "2.0"}, ${AEGIS_MCP_TOOLS.length} tools siap dipakai).`,
+        });
+      }
+    } catch (err) {
+      setMcpTestState({
+        loading: false,
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal menghubungi endpoint MCP.",
+      });
+    }
+  }
+
   return (
     <div className="space-y-6">
-      <Card className="relative overflow-hidden p-6">
-        <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-amber-300/70 to-transparent" />
-        <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+      <Card className="relative overflow-hidden p-5 sm:p-6">
+        <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-amber-400/70 to-transparent" />
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.25em] text-amber-300/80">Aegis control room</p>
-            <h2 className="mt-2 text-2xl font-semibold tracking-tight text-white">Settings</h2>
-            <p className="mt-2 max-w-2xl text-sm leading-6 text-zinc-500">Kelola konfigurasi aplikasi, provider harga, AI Analyst, share link read-only, dan master data portofolio.</p>
+            <p className="text-xs font-semibold uppercase tracking-[0.25em] text-amber-300/80">Aegis Control Room</p>
+            <h2 className="mt-1 text-2xl font-semibold tracking-tight text-white">Settings</h2>
           </div>
-          <div className="grid grid-cols-2 gap-2 rounded-lg border border-white/10 bg-black/20 p-1 sm:flex">
-            {tabs.map(({ id, label, Icon }) => (
-              <button
-                key={id}
-                onClick={() => setActiveTab(id)}
-                className={`inline-flex items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-semibold transition ${
-                  activeTab === id ? "bg-amber-400/10 text-amber-100 shadow-[0_0_24px_-16px_rgba(245,158,11,1)]" : "text-zinc-500 hover:bg-white/5 hover:text-white"
-                }`}
-              >
-                <Icon size={15} /> {label}
-              </button>
-            ))}
-          </div>
+          <p className="max-w-xl text-xs sm:text-sm text-zinc-400">
+            Atur tampilan, Master Data, backup penuh 1 akun, Price APIs, AI Connectors (Claude / Gemini / ChatGPT), dan Share Portfolio.
+          </p>
         </div>
       </Card>
 
-      {activeTab === "general" ? (
-        <div className="grid gap-4 lg:grid-cols-2">
-          <SectionCard icon={<Bell size={18} />} title="Notifications" eyebrow="Reminder">
-            <label className="flex items-center justify-between gap-4 rounded-lg border border-white/10 bg-black/20 p-4 text-sm text-zinc-300">
-              <span>
-                <span className="font-medium text-white">Weekly snapshot reminder</span>
-                <span className="mt-1 block text-xs text-zinc-500">Banner backfill aktif saat snapshot terakhir lebih dari 7 hari.</span>
-              </span>
-              <input
-                type="checkbox"
-                checked={data.settings.weeklyReminderEnabled}
-                onChange={(event) => onChange((current) => ({ ...current, settings: { ...current.settings, weeklyReminderEnabled: event.target.checked } }))}
-                className="h-4 w-4 accent-amber-500"
-              />
-            </label>
-          </SectionCard>
-          <SectionCard icon={<Settings size={18} />} title="Profile" eyebrow="Account">
-            <div className="grid gap-3">
-              <InfoRow label="Name" value={data.profile.displayName} />
-              <InfoRow label="Email" value={data.profile.email} />
-              <InfoRow label="Currency" value={data.profile.currency} />
-            </div>
-          </SectionCard>
-          <PasswordSettingsCard />
-          {userId && userId !== "anonymous" ? <DeleteAccountCard userId={userId} /> : null}
+      {/* Mobile grouped navigation pills */}
+      <div className="lg:hidden space-y-2">
+        <div className="top-nav-scroll">
+          {navGroups.flatMap((g) => g.items).map(({ id, label, Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setActiveTab(id)}
+              className={`top-nav-item ${activeTab === id ? "top-nav-active" : ""}`}
+            >
+              <Icon size={15} /> {label}
+            </button>
+          ))}
         </div>
-      ) : null}
+      </div>
 
-      {activeTab === "prices" ? (
-        <div className="space-y-4">
-          <ApiKeyCard
-            title="CoinGecko"
-            value={maskValue(data.settings.priceServices.coinGeckoApiKey)}
-            defaultValue={DEFAULT_COINGECKO_API_KEY}
-            validation={validation.coinGecko}
-            onChange={(value) => updatePriceService("coinGeckoApiKey", value)}
-            onValidate={() => validateApiKey("coinGecko", data.settings.priceServices.coinGeckoApiKey)}
-            onDefault={() => updatePriceService("coinGeckoApiKey", DEFAULT_COINGECKO_API_KEY)}
-          />
-          <ApiKeyCard
-            title="CoinMarketCap"
-            value={maskValue(data.settings.priceServices.coinMarketCapApiKey)}
-            defaultValue={DEFAULT_COINMARKETCAP_API_KEY}
-            validation={validation.coinMarketCap}
-            onChange={(value) => updatePriceService("coinMarketCapApiKey", value)}
-            onValidate={() => validateApiKey("coinMarketCap", data.settings.priceServices.coinMarketCapApiKey)}
-            onDefault={() => updatePriceService("coinMarketCapApiKey", DEFAULT_COINMARKETCAP_API_KEY)}
-          />
-          <ApiKeyCard
-            title="Alpha Vantage"
-            value={maskValue(data.settings.priceServices.alphaVantageApiKey)}
-            defaultValue={DEFAULT_ALPHA_VANTAGE_API_KEY}
-            validation={validation.alphaVantage}
-            onChange={(value) => updatePriceService("alphaVantageApiKey", value)}
-            onValidate={() => validateApiKey("alphaVantage", data.settings.priceServices.alphaVantageApiKey)}
-            onDefault={() => updatePriceService("alphaVantageApiKey", DEFAULT_ALPHA_VANTAGE_API_KEY)}
-          />
-          <ApiKeyCard
-            title="Finnhub"
-            value={maskValue(data.settings.priceServices.finnhubApiKey)}
-            defaultValue={DEFAULT_FINNHUB_API_KEY}
-            validation={validation.finnhub}
-            onChange={(value) => updatePriceService("finnhubApiKey", value)}
-            onValidate={() => validateApiKey("finnhub", data.settings.priceServices.finnhubApiKey)}
-            onDefault={() => updatePriceService("finnhubApiKey", DEFAULT_FINNHUB_API_KEY)}
-          />
-          <ApiKeyCard
-            title="Metals.dev"
-            value={maskValue(data.settings.priceServices.metalsDevApiKey)}
-            defaultValue={DEFAULT_METALS_DEV_API_KEY}
-            validation={validation.metalsDev}
-            onChange={(value) => updatePriceService("metalsDevApiKey", value)}
-            onValidate={() => validateApiKey("metalsDev", data.settings.priceServices.metalsDevApiKey)}
-            onDefault={() => updatePriceService("metalsDevApiKey", DEFAULT_METALS_DEV_API_KEY)}
-          />
-          <SectionCard icon={<Globe2 size={18} />} title="Market Tiles" eyebrow="Dashboard">
-            <label className="text-sm text-zinc-400">
-              Symbols
-              <input
-                value={data.settings.priceServices.marketTileSymbols.join(", ")}
-                onChange={(event) => updatePriceService("marketTileSymbols", event.target.value.split(",").map((symbol) => symbol.trim().toUpperCase()).filter(Boolean))}
-                className={formInputClass}
-                placeholder="VWRA, PAXG, BTC"
-                spellCheck={false}
-              />
-            </label>
-          </SectionCard>
-        </div>
-      ) : null}
-
-      {activeTab === "ai" ? (
-        <SectionCard icon={<Brain size={18} />} title="AI Analyst" eyebrow="DSS">
-          <div className="grid gap-4 lg:grid-cols-2">
-            <label className="flex items-center justify-between gap-4 rounded-lg border border-white/10 bg-black/20 p-4 text-sm text-zinc-300">
-              <span>
-                <span className="font-medium text-white">Enable AI Analyst</span>
-                <span className="mt-1 block text-xs text-zinc-500">Dipakai oleh tab AI Analyst di DSS.</span>
-              </span>
-              <input
-                type="checkbox"
-                checked={data.settings.ai.enabled}
-                onChange={(event) => onChange((current) => ({
-                  ...current,
-                  settings: {
-                    ...current.settings,
-                    ai: {
-                      ...current.settings.ai,
-                      enabled: event.target.checked,
-                      provider: event.target.checked && current.settings.ai.provider === "disabled" ? "gemini" : current.settings.ai.provider,
-                    },
-                  },
-                }))}
-                className="h-4 w-4 accent-amber-500"
-              />
-            </label>
-            <label className="text-sm text-zinc-400">
-              Provider
-              <select
-                value={data.settings.ai.provider}
-                onChange={(event) => onChange((current) => ({ ...current, settings: { ...current.settings, ai: { ...current.settings.ai, provider: event.target.value as typeof current.settings.ai.provider } } }))}
-                className={formInputClass}
-              >
-                <option value="disabled">Disabled</option>
-                <option value="gemini">Gemini</option>
-                <option value="claude">Claude</option>
-                <option value="openai">ChatGPT</option>
-              </select>
-            </label>
-            <label className="text-sm text-zinc-400">
-              Model
-              <input value={data.settings.ai.model} onChange={(event) => onChange((current) => ({ ...current, settings: { ...current.settings, ai: { ...current.settings.ai, model: event.target.value } } }))} className={formInputClass} placeholder="gemini-2.0-flash" />
-            </label>
-            <label className="text-sm text-zinc-400">
-              API key
-              <input
-                type="password"
-                value={maskValue(data.settings.ai.apiKey)}
-                onChange={(event) => onChange((current) => ({ ...current, settings: { ...current.settings, ai: { ...current.settings.ai, apiKey: event.target.value } } }))}
-                onFocus={(event) => data.settings.ai.apiKey === "[SECURE]" && event.target.select()}
-                className={formInputClass}
-                placeholder="Masukkan API key provider"
-              />
-            </label>
-          </div>
-          <label className="mt-4 block text-sm text-zinc-400">
-            Prompt template
-            <textarea value={data.settings.ai.promptTemplate} onChange={(event) => onChange((current) => ({ ...current, settings: { ...current.settings, ai: { ...current.settings.ai, promptTemplate: event.target.value } } }))} className={formInputClass} rows={4} />
-          </label>
-        </SectionCard>
-      ) : null}
-
-      {activeTab === "mcp" ? (
-        <div className="space-y-6">
-          <SectionCard
-            icon={<Cpu className="h-5 w-5" />}
-            eyebrow="Model Context Protocol"
-            title="Claude Web & Remote MCP Connector"
-          >
-            <p className="text-sm text-zinc-400">
-              Integrasikan portofolio Aegis Anda langsung ke Claude Web (claude.ai) melalui Remote MCP. Claude dapat membaca total valuasi, alokasi aset, DSS rebalance, cashflow, dan mencatat transaksi baru secara otomatis.
-            </p>
-
-            <div className="mt-6 space-y-5">
-              {/* Endpoint URL */}
-              <div>
-                <label className="block text-xs font-medium uppercase tracking-wider text-zinc-400">
-                  MCP Endpoint URL (Salin & Paste ke Claude Web)
-                </label>
-                <div className="mt-1 flex items-center gap-2">
-                  <input
-                    type="text"
-                    readOnly
-                    value={
-                      typeof window !== "undefined"
-                        ? `${window.location.origin}/api/mcp?userId=${encodeURIComponent(userId || data.profile.email || "user")}`
-                        : "https://your-domain.vercel.app/api/mcp"
-                    }
-                    className={`${formInputClass} font-mono text-xs`}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const url = typeof window !== "undefined"
-                        ? `${window.location.origin}/api/mcp?userId=${encodeURIComponent(userId || data.profile.email || "user")}`
-                        : "https://your-domain.vercel.app/api/mcp";
-                      copyToClipboard(url, "url");
-                    }}
-                    className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 text-xs font-medium text-zinc-300 hover:bg-white/10 hover:text-white"
-                  >
-                    {copiedField === "url" ? <Check className="h-4 w-4 text-emerald-400" /> : <Copy className="h-4 w-4" />}
-                    {copiedField === "url" ? "Tersalin" : "Salin URL"}
-                  </button>
-                </div>
-                <p className="mt-1 text-xs text-zinc-500">
-                  Sudah otomatis menyertakan parameter <code className="text-amber-300">?userId=</code> agar server MCP langsung mengenali akun Anda.
+      {/* Desktop 2-column grouped sidebar + workspace */}
+      <div className="grid gap-6 lg:grid-cols-[16.5rem_minmax(0,1fr)] lg:items-start">
+        <aside className="hidden lg:block sticky top-20">
+          <Card className="p-3 space-y-4">
+            {navGroups.map((group) => (
+              <div key={group.group}>
+                <p className="px-3 pb-1.5 text-[10px] font-bold uppercase tracking-[0.22em] text-zinc-500">
+                  {group.group}
                 </p>
-              </div>
-
-              {/* User ID */}
-              <div>
-                <label className="block text-xs font-medium uppercase tracking-wider text-zinc-400">
-                  Firebase User ID Anda
-                </label>
-                <div className="mt-1 flex items-center gap-2">
-                  <input
-                    type="text"
-                    readOnly
-                    value={userId || data.profile.email || "Aegis User ID"}
-                    className={`${formInputClass} font-mono text-xs`}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => copyToClipboard(userId || data.profile.email || "", "uid")}
-                    className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 text-xs font-medium text-zinc-300 hover:bg-white/10 hover:text-white"
-                  >
-                    {copiedField === "uid" ? <Check className="h-4 w-4 text-emerald-400" /> : <Copy className="h-4 w-4" />}
-                    {copiedField === "uid" ? "Tersalin" : "Salin UID"}
-                  </button>
+                <div className="space-y-1">
+                  {group.items.map(({ id, label, desc, Icon }) => {
+                    const isActive = activeTab === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setActiveTab(id)}
+                        className={`w-full rounded-lg border px-3 py-2.5 text-left transition flex items-start gap-2.5 ${
+                          isActive
+                            ? "border-amber-400/35 bg-amber-400/12 text-amber-100 shadow-[0_10px_28px_-20px_rgba(245,158,11,0.9)]"
+                            : "border-transparent text-zinc-400 hover:border-white/10 hover:bg-white/5 hover:text-white"
+                        }`}
+                      >
+                        <Icon size={16} className={`mt-0.5 shrink-0 ${isActive ? "text-amber-300" : ""}`} />
+                        <span className="min-w-0">
+                          <span className="block text-sm font-semibold leading-tight">{label}</span>
+                          <span className="mt-0.5 block truncate text-[11px] text-zinc-500">{desc}</span>
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
-                <p className="mt-1 text-xs text-zinc-500">
-                  User ID unik akun Anda di Firebase.
+              </div>
+            ))}
+          </Card>
+        </aside>
+
+        <div className="min-w-0 space-y-6">
+          {activeTab === "general" ? (
+            <div className="space-y-5">
+              {/* Theme Picker */}
+              <SectionCard icon={<Flame size={18} />} title="Aegis Theme Mode" eyebrow="Appearance">
+                <p className="mb-4 text-xs text-zinc-400">
+                  Pilih mode gelap atau terang sambil mempertahankan identitas warna api &amp; amber khas Aegis.
                 </p>
-              </div>
-
-              {/* MCP API Key */}
-              <div>
-                <div className="flex items-center justify-between">
-                  <label className="block text-xs font-medium uppercase tracking-wider text-zinc-400">
-                    Aegis MCP Secret Key
-                  </label>
+                <div className="grid gap-4 sm:grid-cols-2">
                   <button
                     type="button"
-                    onClick={generateMcpKey}
-                    className="flex items-center gap-1 text-xs font-medium text-amber-300 hover:text-amber-200"
+                    onClick={() => setTheme("dark")}
+                    className={`rounded-xl border p-4 text-left transition ${
+                      theme === "dark"
+                        ? "border-amber-400/60 bg-amber-400/10 ring-1 ring-amber-400/30"
+                        : "border-white/10 bg-black/20 hover:border-white/25"
+                    }`}
                   >
-                    <RefreshCw className="h-3 w-3" />
-                    Generate Key Baru
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-2 text-sm font-semibold text-white">
+                        <Moon size={16} className="text-amber-300" /> Dark Ember
+                      </span>
+                      {theme === "dark" ? <span className="badge badge-green">Active</span> : null}
+                    </div>
+                    <div className="mt-3 flex h-12 items-center gap-2 rounded-lg border border-white/10 bg-[#0b0b0c] px-3">
+                      <span className="h-5 w-5 rounded-full bg-gradient-to-tr from-amber-500 to-orange-500" />
+                      <div className="space-y-1 flex-1">
+                        <div className="h-2 w-24 rounded bg-amber-300/70" />
+                        <div className="h-1.5 w-16 rounded bg-zinc-700" />
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setTheme("light")}
+                    className={`rounded-xl border p-4 text-left transition ${
+                      theme === "light"
+                        ? "border-amber-500 bg-amber-500/10 ring-1 ring-amber-500/40"
+                        : "border-white/10 bg-black/20 hover:border-white/25"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-2 text-sm font-semibold text-white">
+                        <Sun size={16} className="text-orange-400" /> Light Forge
+                      </span>
+                      {theme === "light" ? <span className="badge badge-green">Active</span> : null}
+                    </div>
+                    <div className="mt-3 flex h-12 items-center gap-2 rounded-lg border border-amber-900/15 bg-[#faf5ec] px-3">
+                      <span className="h-5 w-5 rounded-full bg-gradient-to-tr from-amber-500 to-red-500" />
+                      <div className="space-y-1 flex-1">
+                        <div className="h-2 w-24 rounded bg-amber-700/75" />
+                        <div className="h-1.5 w-16 rounded bg-stone-300" />
+                      </div>
+                    </div>
                   </button>
                 </div>
-                <div className="mt-1 flex items-center gap-2">
-                  <div className="relative flex-1">
+              </SectionCard>
+
+              <div className="grid gap-4 lg:grid-cols-2">
+                <SectionCard icon={<Bell size={18} />} title="Notifications" eyebrow="Reminder">
+                  <label className="flex items-center justify-between gap-4 rounded-lg border border-white/10 bg-black/20 p-4 text-sm text-zinc-300 cursor-pointer">
+                    <span>
+                      <span className="font-medium text-white">Weekly snapshot reminder</span>
+                      <span className="mt-1 block text-xs text-zinc-500">
+                        Banner backfill aktif saat snapshot terakhir lebih dari 7 hari.
+                      </span>
+                    </span>
                     <input
-                      type={showMcpKey ? "text" : "password"}
-                      value={data.settings.mcp?.apiKey || ""}
-                      onChange={(e) => updateMcpSetting("apiKey", e.target.value)}
-                      placeholder="Klik 'Generate Key Baru' atau ketik kunci rahasia Anda"
-                      className={`${formInputClass} font-mono text-xs pr-10`}
+                      type="checkbox"
+                      checked={data.settings.weeklyReminderEnabled}
+                      onChange={(event) =>
+                        onChange((current) => ({
+                          ...current,
+                          settings: { ...current.settings, weeklyReminderEnabled: event.target.checked },
+                        }))
+                      }
+                      className="h-4 w-4 accent-amber-500"
                     />
-                    <button
-                      type="button"
-                      onClick={() => setShowMcpKey(!showMcpKey)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-200"
-                    >
-                      {showMcpKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
+                  </label>
+                </SectionCard>
+                <SectionCard icon={<Settings size={18} />} title="Profile" eyebrow="Account">
+                  <div className="grid gap-3">
+                    <InfoRow label="Name" value={data.profile.displayName} />
+                    <InfoRow label="Email" value={data.profile.email} />
+                    <InfoRow label="Currency" value={data.profile.currency} />
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => copyToClipboard(data.settings.mcp?.apiKey || "", "key")}
-                    disabled={!data.settings.mcp?.apiKey}
-                    className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 text-xs font-medium text-zinc-300 hover:bg-white/10 hover:text-white disabled:opacity-40"
-                  >
-                    {copiedField === "key" ? <Check className="h-4 w-4 text-emerald-400" /> : <Copy className="h-4 w-4" />}
-                    {copiedField === "key" ? "Tersalin" : "Salin Key"}
-                  </button>
-                </div>
+                </SectionCard>
               </div>
+            </div>
+          ) : null}
 
-              {/* Header Value Helper */}
-              {data.settings.mcp?.apiKey ? (
-                <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-4">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-amber-300">Format Header untuk Claude Web:</span>
+          {activeTab === "masters" ? (
+            <MasterDataPage
+              data={data}
+              onChange={onChange}
+              onOpenMcpTab={() => setActiveTab("mcp")}
+            />
+          ) : null}
+
+          {activeTab === "backup" ? (
+            <BackupRestorePanel data={data} onChange={onChange} userId={userId} />
+          ) : null}
+
+          {activeTab === "prices" ? (
+            <div className="space-y-4">
+              <SectionCard icon={<Globe2 size={18} />} title="Built-in Free APIs (Tanpa API Key)" eyebrow="Active Automatically">
+                <div className="grid gap-3 sm:grid-cols-3 text-xs">
+                  <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-3">
+                    <p className="font-semibold text-emerald-300">Fiat FX (ExchangeRate-API &amp; ECB)</p>
+                    <p className="mt-1 text-zinc-400">
+                      Kurs USD, USDOLLAR, SGD, EUR, GBP, JPY ke IDR otomatis gratis tanpa daftar akun.
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-3">
+                    <p className="font-semibold text-emerald-300">Binance Public Spot</p>
+                    <p className="mt-1 text-zinc-400">
+                      Harga kripto &amp; PAXG real-time tanpa API key dan tanpa batas kuota ketat.
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-3">
+                    <p className="font-semibold text-emerald-300">Yahoo Finance + Gold Fallback</p>
+                    <p className="mt-1 text-zinc-400">
+                      Saham IDX (<code>BBCA.JK</code>), ETF global (<code>VWRA.L</code>), &amp; fallback harga emas.
+                    </p>
+                  </div>
+                </div>
+              </SectionCard>
+
+              <ApiKeyCard
+                title="Twelve Data (Saham Global, ETF & FX)"
+                badge="Gratis 800 req/hari"
+                signupUrl="https://twelvedata.com/pricing"
+                value={maskValue(data.settings.priceServices.twelveDataApiKey)}
+                defaultValue="Daftar gratis di twelvedata.com untuk mendapatkan API key"
+                validation={validation.twelveData}
+                onChange={(value) => updatePriceService("twelveDataApiKey", value)}
+                onValidate={() => validateApiKey("twelveData", data.settings.priceServices.twelveDataApiKey)}
+                onDefault={() => updatePriceService("twelveDataApiKey", "")}
+              />
+
+              <ApiKeyCard
+                title="CoinGecko"
+                badge="Gratis (Demo Key)"
+                signupUrl="https://www.coingecko.com/en/api/pricing"
+                value={maskValue(data.settings.priceServices.coinGeckoApiKey)}
+                defaultValue={DEFAULT_COINGECKO_API_KEY}
+                validation={validation.coinGecko}
+                onChange={(value) => updatePriceService("coinGeckoApiKey", value)}
+                onValidate={() => validateApiKey("coinGecko", data.settings.priceServices.coinGeckoApiKey)}
+                onDefault={() => updatePriceService("coinGeckoApiKey", DEFAULT_COINGECKO_API_KEY)}
+              />
+              <ApiKeyCard
+                title="CoinMarketCap"
+                badge="Gratis 10k credits/bln"
+                signupUrl="https://coinmarketcap.com/api/"
+                value={maskValue(data.settings.priceServices.coinMarketCapApiKey)}
+                defaultValue={DEFAULT_COINMARKETCAP_API_KEY}
+                validation={validation.coinMarketCap}
+                onChange={(value) => updatePriceService("coinMarketCapApiKey", value)}
+                onValidate={() => validateApiKey("coinMarketCap", data.settings.priceServices.coinMarketCapApiKey)}
+                onDefault={() => updatePriceService("coinMarketCapApiKey", DEFAULT_COINMARKETCAP_API_KEY)}
+              />
+              <ApiKeyCard
+                title="Alpha Vantage"
+                badge="Gratis 25 req/hari"
+                signupUrl="https://www.alphavantage.co/support/#api-key"
+                value={maskValue(data.settings.priceServices.alphaVantageApiKey)}
+                defaultValue={DEFAULT_ALPHA_VANTAGE_API_KEY}
+                validation={validation.alphaVantage}
+                onChange={(value) => updatePriceService("alphaVantageApiKey", value)}
+                onValidate={() => validateApiKey("alphaVantage", data.settings.priceServices.alphaVantageApiKey)}
+                onDefault={() => updatePriceService("alphaVantageApiKey", DEFAULT_ALPHA_VANTAGE_API_KEY)}
+              />
+              <ApiKeyCard
+                title="Finnhub"
+                badge="Gratis 60 req/menit"
+                signupUrl="https://finnhub.io/register"
+                value={maskValue(data.settings.priceServices.finnhubApiKey)}
+                defaultValue={DEFAULT_FINNHUB_API_KEY}
+                validation={validation.finnhub}
+                onChange={(value) => updatePriceService("finnhubApiKey", value)}
+                onValidate={() => validateApiKey("finnhub", data.settings.priceServices.finnhubApiKey)}
+                onDefault={() => updatePriceService("finnhubApiKey", DEFAULT_FINNHUB_API_KEY)}
+              />
+              <ApiKeyCard
+                title="Metals.dev"
+                badge="Gratis 100 req/bln"
+                signupUrl="https://metals.dev/"
+                value={maskValue(data.settings.priceServices.metalsDevApiKey)}
+                defaultValue={DEFAULT_METALS_DEV_API_KEY}
+                validation={validation.metalsDev}
+                onChange={(value) => updatePriceService("metalsDevApiKey", value)}
+                onValidate={() => validateApiKey("metalsDev", data.settings.priceServices.metalsDevApiKey)}
+                onDefault={() => updatePriceService("metalsDevApiKey", DEFAULT_METALS_DEV_API_KEY)}
+              />
+              <SectionCard icon={<Globe2 size={18} />} title="Market Tiles" eyebrow="Dashboard">
+                <label className="text-sm text-zinc-400">
+                  Symbols
+                  <input
+                    value={data.settings.priceServices.marketTileSymbols.join(", ")}
+                    onChange={(event) =>
+                      updatePriceService(
+                        "marketTileSymbols",
+                        event.target.value
+                          .split(",")
+                          .map((symbol) => symbol.trim().toUpperCase())
+                          .filter(Boolean),
+                      )
+                    }
+                    className={formInputClass}
+                    placeholder="VWRA, PAXG, BTC"
+                    spellCheck={false}
+                  />
+                </label>
+              </SectionCard>
+            </div>
+          ) : null}
+
+          {activeTab === "ai" ? (
+            <SectionCard icon={<Brain size={18} />} title="AI Analyst" eyebrow="DSS">
+              <div className="grid gap-4 lg:grid-cols-2">
+                <label className="flex items-center justify-between gap-4 rounded-lg border border-white/10 bg-black/20 p-4 text-sm text-zinc-300">
+                  <span>
+                    <span className="font-medium text-white">Enable AI Analyst</span>
+                    <span className="mt-1 block text-xs text-zinc-500">Dipakai oleh tab AI Analyst di DSS.</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={data.settings.ai.enabled}
+                    onChange={(event) =>
+                      onChange((current) => ({
+                        ...current,
+                        settings: {
+                          ...current.settings,
+                          ai: {
+                            ...current.settings.ai,
+                            enabled: event.target.checked,
+                            provider:
+                              event.target.checked && current.settings.ai.provider === "disabled"
+                                ? "gemini"
+                                : current.settings.ai.provider,
+                          },
+                        },
+                      }))
+                    }
+                    className="h-4 w-4 accent-amber-500"
+                  />
+                </label>
+                <label className="text-sm text-zinc-400">
+                  Provider
+                  <select
+                    value={data.settings.ai.provider}
+                    onChange={(event) =>
+                      onChange((current) => ({
+                        ...current,
+                        settings: {
+                          ...current.settings,
+                          ai: {
+                            ...current.settings.ai,
+                            provider: event.target.value as typeof current.settings.ai.provider,
+                          },
+                        },
+                      }))
+                    }
+                    className={formInputClass}
+                  >
+                    <option value="disabled">Disabled</option>
+                    <option value="gemini">Gemini</option>
+                    <option value="claude">Claude</option>
+                    <option value="openai">ChatGPT</option>
+                  </select>
+                </label>
+                <label className="text-sm text-zinc-400">
+                  Model
+                  <input
+                    value={data.settings.ai.model}
+                    onChange={(event) =>
+                      onChange((current) => ({
+                        ...current,
+                        settings: { ...current.settings, ai: { ...current.settings.ai, model: event.target.value } },
+                      }))
+                    }
+                    className={formInputClass}
+                    placeholder="gemini-2.0-flash"
+                  />
+                </label>
+                <label className="text-sm text-zinc-400">
+                  API key
+                  <input
+                    type="password"
+                    value={maskValue(data.settings.ai.apiKey)}
+                    onChange={(event) =>
+                      onChange((current) => ({
+                        ...current,
+                        settings: { ...current.settings, ai: { ...current.settings.ai, apiKey: event.target.value } },
+                      }))
+                    }
+                    onFocus={(event) => data.settings.ai.apiKey === "[SECURE]" && event.target.select()}
+                    className={formInputClass}
+                    placeholder="Masukkan API key provider"
+                  />
+                </label>
+              </div>
+              <label className="mt-4 block text-sm text-zinc-400">
+                Prompt template
+                <textarea
+                  value={data.settings.ai.promptTemplate}
+                  onChange={(event) =>
+                    onChange((current) => ({
+                      ...current,
+                      settings: { ...current.settings, ai: { ...current.settings.ai, promptTemplate: event.target.value } },
+                    }))
+                  }
+                  className={formInputClass}
+                  rows={4}
+                />
+              </label>
+            </SectionCard>
+          ) : null}
+
+          {activeTab === "mcp" ? (
+            <div className="space-y-6">
+              <SectionCard
+                icon={<Cpu className="h-5 w-5" />}
+                eyebrow="Multi-AI Model Context Protocol & OpenAPI"
+                title="AI Connectors: Claude, Gemini & ChatGPT"
+              >
+                <p className="text-sm text-zinc-400">
+                  Hubungkan portofolio Aegis ke <strong>Claude</strong>, <strong>Gemini</strong>, maupun{" "}
+                  <strong>ChatGPT</strong>. AI dapat membaca portofolio, mengevaluasi Master Data &amp; variabel
+                  Holdings, menguji Price API, membuat Cloud Backup otomatis, dan mengeksekusi perubahan.
+                </p>
+
+                <div className="mt-5 grid gap-3 sm:grid-cols-2">
+                  <label className="flex items-center justify-between gap-4 rounded-lg border border-white/10 bg-black/20 p-3.5 text-sm text-zinc-300 cursor-pointer">
+                    <span>
+                      <span className="font-medium text-white">Aktifkan AI Connector (MCP)</span>
+                      <span className="mt-0.5 block text-xs text-zinc-500">
+                        Matikan kapan saja untuk memblokir akses AI eksternal.
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={data.settings.mcp?.enabled ?? true}
+                      onChange={(e) => updateMcpSetting("enabled", e.target.checked)}
+                      className="h-4 w-4 accent-amber-500"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-4 rounded-lg border border-white/10 bg-black/20 p-3.5 text-sm text-zinc-300 cursor-pointer">
+                    <span>
+                      <span className="font-medium text-white">Sertakan Secret Key di URL (?key=)</span>
+                      <span className="mt-0.5 block text-xs text-zinc-500">
+                        Aktifkan jika klien AI Anda tidak mendukung kolom Custom Header.
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={includeKeyInUrl}
+                      onChange={(e) => setIncludeKeyInUrl(e.target.checked)}
+                      className="h-4 w-4 accent-amber-500"
+                    />
+                  </label>
+                </div>
+
+                {/* Endpoint URL, UID & Secret Key */}
+                <div className="mt-5 space-y-4">
+                  <div>
+                    <label className="block text-xs font-medium uppercase tracking-wider text-zinc-400">
+                      Remote MCP Endpoint URL (Streamable HTTP &amp; SSE)
+                    </label>
+                    <div className="mt-1 flex items-center gap-2">
+                      <input type="text" readOnly value={mcpEndpointUrl} className={`${formInputClass} mt-0 font-mono text-xs`} />
+                      <button
+                        type="button"
+                        onClick={() => copyToClipboard(mcpEndpointUrl, "url")}
+                        className="secondary-button h-9 shrink-0 px-3 text-xs"
+                      >
+                        {copiedField === "url" ? <Check className="h-4 w-4 text-emerald-400" /> : <Copy className="h-4 w-4" />}
+                        {copiedField === "url" ? "Tersalin" : "Salin URL"}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <label className="block text-xs font-medium uppercase tracking-wider text-zinc-400">
+                        Aegis MCP Secret Key
+                      </label>
+                      <button
+                        type="button"
+                        onClick={generateMcpKey}
+                        className="flex items-center gap-1 text-xs font-medium text-amber-300 hover:text-amber-200"
+                      >
+                        <RefreshCw className="h-3 w-3" /> Generate Key Baru
+                      </button>
+                    </div>
+                    <div className="mt-1 flex items-center gap-2">
+                      <div className="relative flex-1">
+                        <input
+                          type={showMcpKey ? "text" : "password"}
+                          value={mcpKey}
+                          onChange={(e) => updateMcpSetting("apiKey", e.target.value)}
+                          placeholder="Klik 'Generate Key Baru' untuk keamanan maksimal"
+                          className={`${formInputClass} mt-0 font-mono text-xs pr-10`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowMcpKey(!showMcpKey)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-200"
+                        >
+                          {showMcpKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => copyToClipboard(mcpKey, "key")}
+                        disabled={!mcpKey}
+                        className="secondary-button h-9 shrink-0 px-3 text-xs disabled:opacity-40"
+                      >
+                        {copiedField === "key" ? <Check className="h-4 w-4 text-emerald-400" /> : <Copy className="h-4 w-4" />}
+                        {copiedField === "key" ? "Tersalin" : "Salin Key"}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3">
                     <button
                       type="button"
-                      onClick={() => copyToClipboard(`Bearer ${data.settings.mcp?.apiKey}`, "header")}
-                      className="flex items-center gap-1 text-xs text-amber-200 hover:text-white"
+                      onClick={testMcpConnection}
+                      disabled={mcpTestState.loading}
+                      className="primary-button text-xs"
                     >
-                      {copiedField === "header" ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-                      {copiedField === "header" ? "Tersalin!" : "Salin Header Value"}
+                      {mcpTestState.loading ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                      Test MCP Connection
                     </button>
+                    {mcpTestState.message ? (
+                      <span
+                        className={`text-xs ${mcpTestState.ok ? "text-emerald-300" : "text-rose-300"}`}
+                      >
+                        {mcpTestState.message}
+                      </span>
+                    ) : null}
                   </div>
-                  <p className="mt-2 font-mono text-xs text-zinc-300 leading-relaxed">
-                    Header Name: <span className="text-amber-200 font-bold">Authorization</span>
-                    <br />
-                    Header Value: <span className="text-amber-200 font-bold">Bearer {data.settings.mcp?.apiKey}</span>
-                  </p>
                 </div>
-              ) : null}
-            </div>
 
-            {/* Step-by-Step Guide Box */}
-            <div className="mt-8 rounded-lg border border-white/10 bg-black/40 p-5">
-              <h4 className="text-sm font-semibold text-white">Panduan Menghubungkan ke Claude.ai (Web):</h4>
-              <ol className="mt-3 list-decimal space-y-2.5 pl-5 text-xs leading-relaxed text-zinc-300">
-                <li>
-                  Buka browser dan login ke <a href="https://claude.ai" target="_blank" rel="noreferrer" className="text-amber-300 underline">Claude.ai</a>.
-                </li>
-                <li>
-                  Klik foto profil/nama akun Anda di pojok kiri bawah → pilih menu <strong>Settings</strong> → tab <strong>Connectors</strong> (atau <em>Custom Connectors / Integrations</em>).
-                </li>
-                <li>
-                  Klik tombol <strong>Add custom connector</strong>.
-                </li>
-                <li>
-                  Isi <strong>Name</strong>: <code className="rounded bg-white/10 px-1 py-0.5 text-amber-300">Aegis Portfolio</code>.
-                </li>
-                <li>
-                  Isi <strong>URL</strong>: salin <em>MCP Endpoint URL</em> di atas.
-                </li>
-                <li>
-                  Pada bagian <strong>Authentication</strong>, pilih <strong>Header</strong>:
-                  <div className="mt-1 font-mono text-[11px] text-zinc-400 bg-white/5 p-2 rounded border border-white/5">
-                    Name: <span className="text-zinc-200">Authorization</span>
-                    <br />
-                    Value: <span className="text-zinc-200">Bearer &lt;MCP Secret Key Anda&gt;</span>
+                {/* 3-Client Switcher */}
+                <div className="mt-7 rounded-xl border border-white/10 bg-black/25 p-4 sm:p-5">
+                  <div className="flex flex-wrap gap-2 border-b border-white/10 pb-3">
+                    {(
+                      [
+                        { id: "claude", label: "Claude (Web & Desktop)" },
+                        { id: "gemini", label: "Gemini (CLI & Antigravity)" },
+                        { id: "chatgpt", label: "ChatGPT (MCP & Custom GPT)" },
+                      ] as const
+                    ).map((client) => (
+                      <button
+                        key={client.id}
+                        type="button"
+                        onClick={() => setMcpClient(client.id)}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                          mcpClient === client.id
+                            ? "border border-amber-400/40 bg-amber-400/15 text-amber-100"
+                            : "border border-white/10 bg-white/5 text-zinc-400 hover:text-white"
+                        }`}
+                      >
+                        {client.label}
+                      </button>
+                    ))}
                   </div>
-                </li>
-                <li>
-                  Klik <strong>Connect / Save</strong>. Selesai! Sekarang Claude bisa membaca dan mengelola portofolio Aegis Anda langsung di chat.
-                </li>
-              </ol>
-            </div>
-          </SectionCard>
-        </div>
-      ) : null}
 
-      {activeTab === "share" ? <ShareManagerPage data={data} onChange={(next) => onChange(next)} /> : null}
-      {activeTab === "masters" ? <MasterDataPage data={data} onChange={onChange} /> : null}
+                  {mcpClient === "claude" ? (
+                    <div className="mt-4 space-y-4 text-xs text-zinc-300">
+                      <div>
+                        <h4 className="font-semibold text-white">1. Claude Web (claude.ai)</h4>
+                        <ol className="mt-2 list-decimal space-y-1.5 pl-5 leading-relaxed">
+                          <li>Buka <strong>Settings → Connectors → Add custom connector</strong>.</li>
+                          <li>Isi Name: <code>Aegis Portfolio</code> dan URL: salin <strong>Remote MCP Endpoint URL</strong> di atas.</li>
+                          <li>
+                            Pada Authentication Header isi Name: <code>Authorization</code> dan Value:{" "}
+                            <code>Bearer {mcpKey || "<MCP_SECRET_KEY>"}</code>.
+                          </li>
+                        </ol>
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between">
+                          <h4 className="font-semibold text-white">2. Claude Desktop (<code>claude_desktop_config.json</code>)</h4>
+                          <button
+                            type="button"
+                            onClick={() => copyToClipboard(claudeDesktopConfig, "claudeJson")}
+                            className="text-amber-300 hover:text-amber-200 flex items-center gap-1"
+                          >
+                            <Copy size={12} /> {copiedField === "claudeJson" ? "Tersalin!" : "Salin JSON"}
+                          </button>
+                        </div>
+                        <pre className="mt-2 overflow-x-auto rounded-lg border border-white/10 bg-zinc-950 p-3 font-mono text-[11px] text-zinc-300">
+                          {claudeDesktopConfig}
+                        </pre>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {mcpClient === "gemini" ? (
+                    <div className="mt-4 space-y-4 text-xs text-zinc-300">
+                      <div>
+                        <div className="flex items-center justify-between">
+                          <h4 className="font-semibold text-white">
+                            1. Gemini CLI (<code>~/.gemini/settings.json</code>) &amp; Antigravity MCP Config
+                          </h4>
+                          <button
+                            type="button"
+                            onClick={() => copyToClipboard(geminiCliConfig, "geminiJson")}
+                            className="text-amber-300 hover:text-amber-200 flex items-center gap-1"
+                          >
+                            <Copy size={12} /> {copiedField === "geminiJson" ? "Tersalin!" : "Salin JSON"}
+                          </button>
+                        </div>
+                        <p className="mt-1 text-zinc-400">
+                          Gemini CLI &amp; Antigravity mendukung Streamable HTTP MCP langsung via field <code>httpUrl</code> + <code>headers</code>.
+                        </p>
+                        <pre className="mt-2 overflow-x-auto rounded-lg border border-white/10 bg-zinc-950 p-3 font-mono text-[11px] text-zinc-300">
+                          {geminiCliConfig}
+                        </pre>
+                      </div>
+                      <div>
+                        <h4 className="font-semibold text-white">2. Gemini Custom Gem / Function Calling (OpenAPI)</h4>
+                        <p className="mt-1 text-zinc-400">
+                          Gunakan URL OpenAPI Schema berikut jika Anda memakai Gemini Extensions / Google AI Studio Function Calling:
+                        </p>
+                        <div className="mt-2 flex items-center gap-2">
+                          <input type="text" readOnly value={openApiSchemaUrl} className={`${formInputClass} mt-0 font-mono text-[11px]`} />
+                          <button
+                            type="button"
+                            onClick={() => copyToClipboard(openApiSchemaUrl, "openapiGem")}
+                            className="secondary-button h-9 shrink-0 px-3 text-xs"
+                          >
+                            <Copy size={13} /> {copiedField === "openapiGem" ? "Tersalin" : "Salin"}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {mcpClient === "chatgpt" ? (
+                    <div className="mt-4 space-y-4 text-xs text-zinc-300">
+                      <div>
+                        <h4 className="font-semibold text-white">1. ChatGPT Connectors / Developer Mode (Remote MCP)</h4>
+                        <ol className="mt-2 list-decimal space-y-1.5 pl-5 leading-relaxed">
+                          <li>Di ChatGPT buka <strong>Settings → Connectors → Create</strong> (mode Developer / Plus / Pro).</li>
+                          <li>Masukkan MCP Server URL: salin <strong>Remote MCP Endpoint URL</strong> di atas (atau aktifkan opsi <em>Sertakan Secret Key di URL</em>).</li>
+                          <li>Jika mendukung Bearer Auth, isi token dengan Aegis MCP Secret Key Anda.</li>
+                        </ol>
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between">
+                          <h4 className="font-semibold text-white">2. ChatGPT Custom GPT Actions (OpenAPI 3.1 — Works Everywhere!)</h4>
+                          <button
+                            type="button"
+                            onClick={() => copyToClipboard(openApiSchemaUrl, "openapiUrl")}
+                            className="text-amber-300 hover:text-amber-200 flex items-center gap-1"
+                          >
+                            <Copy size={12} /> {copiedField === "openapiUrl" ? "Tersalin!" : "Salin URL Schema"}
+                          </button>
+                        </div>
+                        <p className="mt-1 text-zinc-400">
+                          Cara paling stabil untuk ChatGPT: buat Custom GPT → <strong>Create new action → Import from URL</strong> → paste URL ini, lalu pilih Authentication: <strong>API Key → Bearer</strong> dengan MCP Secret Key Anda.
+                        </p>
+                        <div className="mt-2 flex items-center gap-2">
+                          <input type="text" readOnly value={openApiSchemaUrl} className={`${formInputClass} mt-0 font-mono text-[11px]`} />
+                          <a
+                            href={openApiSchemaUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="secondary-button h-9 shrink-0 px-3 text-xs"
+                          >
+                            <ExternalLink size={13} /> Buka JSON
+                          </a>
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+
+                {/* Available Tools Reference */}
+                <div className="mt-5 rounded-lg border border-white/10 bg-black/20 p-4">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-amber-300">
+                    {AEGIS_MCP_TOOLS.length} Tools Tersedia untuk Claude, Gemini &amp; ChatGPT
+                  </h4>
+                  <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                    {AEGIS_MCP_TOOLS.map((tool) => (
+                      <div key={tool.name} className="rounded border border-white/5 bg-white/[0.02] p-2.5">
+                        <p className="font-mono text-[11px] font-semibold text-amber-200">{tool.name}</p>
+                        <p className="mt-1 text-[11px] text-zinc-400 line-clamp-2">{tool.description}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </SectionCard>
+            </div>
+          ) : null}
+
+          {activeTab === "share" ? <ShareManagerPage data={data} onChange={(next) => onChange(next)} /> : null}
+
+          {activeTab === "account" ? (
+            <div className="grid gap-4 lg:grid-cols-2">
+              <PasswordSettingsCard />
+              {userId && userId !== "anonymous" ? <DeleteAccountCard userId={userId} /> : null}
+            </div>
+          ) : null}
+        </div>
+      </div>
     </div>
   );
 }
 
-function SectionCard({ icon, eyebrow, title, children }: { icon: React.ReactNode; eyebrow: string; title: string; children: React.ReactNode }) {
+function SectionCard({
+  icon,
+  eyebrow,
+  title,
+  children,
+}: {
+  icon: React.ReactNode;
+  eyebrow: string;
+  title: string;
+  children: React.ReactNode;
+}) {
   return (
     <Card className="p-5">
       <div className="mb-4 flex items-center gap-3">
-        <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-amber-300/20 bg-amber-400/10 text-amber-200">{icon}</div>
+        <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-amber-300/20 bg-amber-400/10 text-amber-200">
+          {icon}
+        </div>
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-zinc-500">{eyebrow}</p>
           <h3 className="font-semibold text-white">{title}</h3>
@@ -491,19 +1009,63 @@ function SectionCard({ icon, eyebrow, title, children }: { icon: React.ReactNode
   );
 }
 
-function ApiKeyCard({ title, value, defaultValue, validation, onChange, onValidate, onDefault }: { title: string; value: string; defaultValue: string; validation: ValidationState; onChange: (value: string) => void; onValidate: () => void; onDefault: () => void }) {
+function ApiKeyCard({
+  title,
+  badge,
+  signupUrl,
+  value,
+  defaultValue,
+  validation,
+  onChange,
+  onValidate,
+  onDefault,
+}: {
+  title: string;
+  badge?: string;
+  signupUrl?: string;
+  value: string;
+  defaultValue: string;
+  validation: ValidationState;
+  onChange: (value: string) => void;
+  onValidate: () => void;
+  onDefault: () => void;
+}) {
   return (
-    <SectionCard icon={<KeyRound size={18} />} title={title} eyebrow="Price provider">
+    <SectionCard icon={<KeyRound size={18} />} title={title} eyebrow={badge || "Price provider"}>
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_auto_auto] lg:items-end">
         <label className="text-sm text-zinc-400">
           API key
-          <input value={value} onChange={(event) => onChange(event.target.value)} className={formInputClass} placeholder={defaultValue} spellCheck={false} />
+          <input
+            value={value}
+            onChange={(event) => onChange(event.target.value)}
+            className={formInputClass}
+            placeholder={defaultValue}
+            spellCheck={false}
+          />
         </label>
-        <button className="secondary-button" onClick={onValidate} disabled={validation.loading}>Check API</button>
-        <button className="secondary-button" onClick={onDefault}><RefreshCw size={16} /> Default</button>
+        <button className="secondary-button" onClick={onValidate} disabled={validation.loading}>
+          Check API
+        </button>
+        <button className="secondary-button" onClick={onDefault}>
+          <RefreshCw size={16} /> Default
+        </button>
       </div>
       <div className="mt-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="rounded-md border border-white/10 bg-black/20 px-3 py-2 text-xs text-zinc-500">Default: {defaultValue}</div>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="rounded-md border border-white/10 bg-black/20 px-3 py-1.5 text-xs text-zinc-500">
+            Default: {defaultValue}
+          </div>
+          {signupUrl ? (
+            <a
+              href={signupUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-xs font-medium text-amber-300 hover:text-amber-200"
+            >
+              <ExternalLink size={12} /> Daftar / Kelola Key
+            </a>
+          ) : null}
+        </div>
         <ValidationStatus state={validation} />
       </div>
     </SectionCard>
@@ -511,13 +1073,36 @@ function ApiKeyCard({ title, value, defaultValue, validation, onChange, onValida
 }
 
 function InfoRow({ label, value }: { label: string; value: string }) {
-  return <div className="flex items-center justify-between gap-4 rounded-lg border border-white/10 bg-black/20 px-4 py-3 text-sm"><span className="text-zinc-500">{label}</span><span className="truncate font-medium text-white">{value || "-"}</span></div>;
+  return (
+    <div className="flex items-center justify-between gap-4 rounded-lg border border-white/10 bg-black/20 px-4 py-3 text-sm">
+      <span className="text-zinc-500">{label}</span>
+      <span className="truncate font-medium text-white">{value || "-"}</span>
+    </div>
+  );
 }
 
 function ValidationStatus({ state }: { state: ValidationState }) {
-  if (state.loading) return <div className="flex items-center gap-1.5 text-xs text-zinc-400"><Loader2 size={12} className="animate-spin" /> Validating...</div>;
-  if (state.success === true) return <div className="flex items-center gap-1.5 text-xs text-emerald-400"><CheckCircle2 size={12} /> {state.message}</div>;
-  if (state.success === false) return <div className="flex items-center gap-1.5 text-xs text-rose-400"><AlertCircle size={12} /> {state.message}</div>;
+  if (state.loading) {
+    return (
+      <div className="flex items-center gap-1.5 text-xs text-zinc-400">
+        <Loader2 size={12} className="animate-spin" /> Validating...
+      </div>
+    );
+  }
+  if (state.success === true) {
+    return (
+      <div className="flex items-center gap-1.5 text-xs text-emerald-400">
+        <CheckCircle2 size={12} /> {state.message}
+      </div>
+    );
+  }
+  if (state.success === false) {
+    return (
+      <div className="flex items-center gap-1.5 text-xs text-rose-400">
+        <AlertCircle size={12} /> {state.message}
+      </div>
+    );
+  }
   return null;
 }
 
@@ -531,9 +1116,7 @@ function PasswordSettingsCard() {
 
   if (!currentUser) return null;
 
-  const hasPasswordProvider = currentUser.providerData.some(
-    (provider) => provider.providerId === "password"
-  );
+  const hasPasswordProvider = currentUser.providerData.some((provider) => provider.providerId === "password");
 
   async function handlePasswordSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -565,15 +1148,18 @@ function PasswordSettingsCard() {
         }
         const credential = EmailAuthProvider.credential(user.email, newPassword);
         await linkWithCredential(user, credential);
-        setStatus({ success: true, message: "Kata sandi berhasil dibuat! Anda sekarang bisa login dengan email dan password ini." });
+        setStatus({
+          success: true,
+          message: "Kata sandi berhasil dibuat! Anda sekarang bisa login dengan email dan password ini.",
+        });
       }
       setNewPassword("");
       setConfirmPassword("");
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error(error);
       let msg = "Gagal memperbarui kata sandi.";
       if (error instanceof Error) {
-        const code = (error as any).code;
+        const code = (error as { code?: string }).code;
         if (code === "auth/requires-recent-login") {
           msg = "Untuk keamanan, silakan logout dan login kembali sebelum mengatur atau mengubah kata sandi.";
         } else if (code === "auth/weak-password") {
@@ -600,7 +1186,9 @@ function PasswordSettingsCard() {
 
       <form onSubmit={handlePasswordSubmit} className="space-y-4">
         <div>
-          <label className="text-xs font-semibold text-zinc-400 uppercase tracking-wider block mb-1.5">Kata Sandi Baru</label>
+          <label className="text-xs font-semibold text-zinc-400 uppercase tracking-wider block mb-1.5">
+            Kata Sandi Baru
+          </label>
           <div className="relative">
             <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-zinc-500 pointer-events-none">
               <Lock size={16} />
@@ -626,7 +1214,9 @@ function PasswordSettingsCard() {
         </div>
 
         <div>
-          <label className="text-xs font-semibold text-zinc-400 uppercase tracking-wider block mb-1.5">Konfirmasi Kata Sandi Baru</label>
+          <label className="text-xs font-semibold text-zinc-400 uppercase tracking-wider block mb-1.5">
+            Konfirmasi Kata Sandi Baru
+          </label>
           <div className="relative">
             <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-zinc-500 pointer-events-none">
               <Lock size={16} />
@@ -645,7 +1235,9 @@ function PasswordSettingsCard() {
 
         <button type="submit" className="primary-button w-full cursor-pointer" disabled={loading}>
           {loading ? (
-            <span className="flex items-center gap-1.5 justify-center"><Loader2 size={16} className="animate-spin" /> Memproses...</span>
+            <span className="flex items-center gap-1.5 justify-center">
+              <Loader2 size={16} className="animate-spin" /> Memproses...
+            </span>
           ) : hasPasswordProvider ? (
             "Ubah Kata Sandi"
           ) : (
@@ -654,12 +1246,18 @@ function PasswordSettingsCard() {
         </button>
 
         {status && (
-          <div className={`mt-3 rounded-md border p-3 text-xs flex items-start gap-2 ${
-            status.success
-              ? "border-emerald-400/25 bg-emerald-400/10 text-emerald-200"
-              : "border-rose-400/25 bg-rose-400/10 text-rose-100"
-          }`}>
-            {status.success ? <CheckCircle2 size={14} className="mt-0.5 shrink-0" /> : <AlertCircle size={14} className="mt-0.5 shrink-0" />}
+          <div
+            className={`mt-3 rounded-md border p-3 text-xs flex items-start gap-2 ${
+              status.success
+                ? "border-emerald-400/25 bg-emerald-400/10 text-emerald-200"
+                : "border-rose-400/25 bg-rose-400/10 text-rose-100"
+            }`}
+          >
+            {status.success ? (
+              <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
+            ) : (
+              <AlertCircle size={14} className="mt-0.5 shrink-0" />
+            )}
             <span>{status.message}</span>
           </div>
         )}
@@ -715,7 +1313,9 @@ function DeleteAccountCard({ userId }: { userId: string }) {
       </div>
 
       <p className="mb-4 text-xs text-zinc-500 leading-relaxed">
-        Tindakan ini akan menghapus <span className="text-rose-300 font-medium">seluruh data</span> Anda dari Aegis secara permanen, termasuk holdings, snapshots, master data, cashflow, dan semua konfigurasi. Data yang sudah dihapus tidak dapat dikembalikan.
+        Tindakan ini akan menghapus <span className="text-rose-300 font-medium">seluruh data</span> Anda dari Aegis
+        secara permanen, termasuk holdings, snapshots, master data, cashflow, dan semua konfigurasi. Data yang sudah
+        dihapus tidak dapat dikembalikan.
       </p>
 
       <form onSubmit={handleDelete} className="space-y-4">
@@ -741,19 +1341,27 @@ function DeleteAccountCard({ userId }: { userId: string }) {
           disabled={loading || confirmText !== CONFIRM_PHRASE}
         >
           {loading ? (
-            <span className="flex items-center gap-1.5 justify-center"><Loader2 size={16} className="animate-spin" /> Menghapus data...</span>
+            <span className="flex items-center gap-1.5 justify-center">
+              <Loader2 size={16} className="animate-spin" /> Menghapus data...
+            </span>
           ) : (
             "Hapus Seluruh Data & Logout"
           )}
         </button>
 
         {status && (
-          <div className={`mt-3 rounded-md border p-3 text-xs flex items-start gap-2 ${
-            status.success
-              ? "border-emerald-400/25 bg-emerald-400/10 text-emerald-200"
-              : "border-rose-400/25 bg-rose-400/10 text-rose-100"
-          }`}>
-            {status.success ? <CheckCircle2 size={14} className="mt-0.5 shrink-0" /> : <AlertCircle size={14} className="mt-0.5 shrink-0" />}
+          <div
+            className={`mt-3 rounded-md border p-3 text-xs flex items-start gap-2 ${
+              status.success
+                ? "border-emerald-400/25 bg-emerald-400/10 text-emerald-200"
+                : "border-rose-400/25 bg-rose-400/10 text-rose-100"
+            }`}
+          >
+            {status.success ? (
+              <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
+            ) : (
+              <AlertCircle size={14} className="mt-0.5 shrink-0" />
+            )}
             <span>{status.message}</span>
           </div>
         )}

@@ -299,6 +299,7 @@ export function DashboardPage({ data, onCreateSnapshot }: { data: PortfolioData;
           metalsDevApiKey: data.settings.priceServices.metalsDevApiKey,
           coinGeckoApiKey: data.settings.priceServices.coinGeckoApiKey,
           coinMarketCapApiKey: data.settings.priceServices.coinMarketCapApiKey,
+          twelveDataApiKey: data.settings.priceServices.twelveDataApiKey,
         },
         livePriceHoldings,
       );
@@ -328,6 +329,7 @@ export function DashboardPage({ data, onCreateSnapshot }: { data: PortfolioData;
     data.settings.priceServices.metalsDevApiKey,
     data.settings.priceServices.coinGeckoApiKey,
     data.settings.priceServices.coinMarketCapApiKey,
+    data.settings.priceServices.twelveDataApiKey,
   ]);
 
   return (
@@ -335,7 +337,7 @@ export function DashboardPage({ data, onCreateSnapshot }: { data: PortfolioData;
       <SnapshotReminderBanner latestDate={newestSnapshot?.date} onCreateSnapshot={onCreateSnapshot} />
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(18rem,0.8fr)]">
         <Card className="relative min-h-80 overflow-hidden p-6">
-          <div className="absolute inset-0 bg-[linear-gradient(135deg,rgba(24,24,27,0.98),rgba(9,9,11,0.98))]" />
+          <div className="aegis-hero-surface absolute inset-0" />
           
           {/* Background AreaChart depicting 7-day movement */}
           {chartData.length > 0 && (

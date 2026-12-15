@@ -1,182 +1,27 @@
 import {
   breakdown,
+  getHoldingLabels,
   latestSnapshot,
   lineRows,
-  portfolioCashflowPoints,
-  type PortfolioData,
 } from "@/lib/portfolio";
 import { buildDssPayload } from "@/lib/dss";
+import { resolveLivePrices } from "@/lib/prices/live-engine";
 import {
   getPortfolioForUser,
   addOrUpdateHolding,
+  batchUpdateHoldingsForUser,
   recordCashflow,
+  getMasterDataForUser,
+  upsertMasterItemForUser,
+  deleteMasterItemForUser,
+  manageHoldingCategoriesForUser,
+  createMcpBackup,
+  listMcpBackups,
+  restoreMcpBackup,
 } from "./portfolio-service";
 
-export interface McpToolDefinition {
-  name: string;
-  description: string;
-  inputSchema: {
-    type: "object";
-    properties: Record<string, unknown>;
-    required?: string[];
-  };
-}
-
-export const AEGIS_MCP_TOOLS: McpToolDefinition[] = [
-  {
-    name: "aegis_get_portfolio_summary",
-    description:
-      "Get complete Aegis investment portfolio summary: total valuation (IDR), latest snapshot date, asset allocation breakdown by category (Crypto, US Stocks/VWRA, Gold, Cash), platform distribution, and risk metrics.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        userId: {
-          type: "string",
-          description: "Optional user ID to inspect if different from authenticated default.",
-        },
-      },
-    },
-  },
-  {
-    name: "aegis_list_holdings",
-    description:
-      "List all individual asset holdings in Aegis with units/amounts, latest price, total value, asset category, platform, liquidity, and risk factor.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        platform: {
-          type: "string",
-          description: "Optional filter by platform (e.g. 'binance', 'ibkr', 'reksadana', 'bank').",
-        },
-        category: {
-          type: "string",
-          description: "Optional filter by account category (e.g. 'equity', 'crypto', 'cash', 'gold').",
-        },
-        activeOnly: {
-          type: "boolean",
-          description: "Whether to return only active holdings (default: true).",
-        },
-      },
-    },
-  },
-  {
-    name: "aegis_run_dss_rebalance",
-    description:
-      "Run the Decision Support System (DSS) rebalancing calculation. Compares current portfolio allocations against target allocations, identifies overweight/underweight asset classes, and generates actionable rebalancing advice.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        snapshotId: {
-          type: "string",
-          description: "Optional specific snapshot ID to analyze (defaults to latest snapshot).",
-        },
-      },
-    },
-  },
-  {
-    name: "aegis_get_cashflow",
-    description:
-      "Retrieve monthly cashflow history including income sources, expense allocations, and net savings rate into the portfolio.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        year: {
-          type: "number",
-          description: "Optional filter for a specific year (e.g. 2026).",
-        },
-      },
-    },
-  },
-  {
-    name: "aegis_get_snapshots",
-    description:
-      "Get historical net worth and portfolio valuation snapshots over time for trend analysis, compound growth, and drawdown tracking.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        limit: {
-          type: "number",
-          description: "Maximum number of recent snapshots to return (default: 12).",
-        },
-      },
-    },
-  },
-  {
-    name: "aegis_add_or_update_holding",
-    description:
-      "Add a new investment asset or update an existing holding in Aegis (e.g. when the user buys new assets or changes quantities).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        asset: {
-          type: "string",
-          description: "Asset name (e.g. 'Bitcoin', 'Vanguard FTSE All-World UCITS ETF', 'Emas Antam').",
-        },
-        assetSymbol: {
-          type: "string",
-          description: "Asset ticker or symbol (e.g. 'BTC', 'VWRA', 'PAXG', 'IDR').",
-        },
-        platform: {
-          type: "string",
-          description: "Platform/broker/wallet where the asset is held (e.g. 'IBKR', 'Binance', 'TokoCrypto', 'Bank Mandiri').",
-        },
-        accountCategory: {
-          type: "string",
-          description: "Category (e.g. 'Equities', 'Crypto', 'Commodities', 'Cash & Equivalents').",
-        },
-        riskFactor: {
-          type: "string",
-          description: "Risk rating (e.g. 'Very Low Risk', 'Low Risk', 'Medium Risk', 'High Risk', 'Very High Risk').",
-        },
-        liquidity: {
-          type: "string",
-          description: "Liquidity tier (e.g. 'Liquid (< 24h)', 'Semi-Liquid (2-7d)', 'Illiquid (> 7d)').",
-        },
-        notes: {
-          type: "string",
-          description: "Optional notes about the holding or strategy.",
-        },
-      },
-      required: ["asset"],
-    },
-  },
-  {
-    name: "aegis_record_cashflow",
-    description:
-      "Record an income entry or expense/portfolio allocation for a given month in Aegis cashflow tracker.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        year: {
-          type: "number",
-          description: "Year of the record (e.g. 2026).",
-        },
-        month: {
-          type: "number",
-          description: "Month number (1 - 12).",
-        },
-        type: {
-          type: "string",
-          enum: ["income", "allocation"],
-          description: "Whether this entry is an income or an allocation/expense.",
-        },
-        categoryOrSourceName: {
-          type: "string",
-          description: "Name of the income source or expense category.",
-        },
-        amount: {
-          type: "number",
-          description: "Amount in IDR.",
-        },
-        notes: {
-          type: "string",
-          description: "Optional descriptive note.",
-        },
-      },
-      required: ["year", "month", "type", "categoryOrSourceName", "amount"],
-    },
-  },
-];
+import { AEGIS_MCP_TOOLS, type McpToolDefinition } from "./tool-definitions";
+export { AEGIS_MCP_TOOLS, type McpToolDefinition };
 
 function formatIdr(value: number): string {
   return "Rp " + Math.round(value).toLocaleString("id-ID");
@@ -184,14 +29,13 @@ function formatIdr(value: number): string {
 
 export async function executeAegisTool(
   toolName: string,
-  args: Record<string, any>,
+  args: Record<string, unknown>,
   userId: string,
 ): Promise<{ text: string; isError?: boolean }> {
   try {
-    const portfolio = await getPortfolioForUser(userId);
-
     switch (toolName) {
       case "aegis_get_portfolio_summary": {
+        const portfolio = await getPortfolioForUser(userId);
         const latest = portfolio.snapshots[0] ?? latestSnapshot(portfolio);
         const rows = lineRows(portfolio, latest);
         const totalVal = latest ? latest.totalValue : rows.reduce((s, r) => s + r.value, 0);
@@ -226,26 +70,24 @@ export async function executeAegisTool(
           })),
         };
 
-        return {
-          text: JSON.stringify(summary, null, 2),
-        };
+        return { text: JSON.stringify(summary, null, 2) };
       }
 
       case "aegis_list_holdings": {
+        const portfolio = await getPortfolioForUser(userId);
         const latest = portfolio.snapshots[0] ?? latestSnapshot(portfolio);
         const rows = lineRows(portfolio, latest);
         const activeOnly = args.activeOnly ?? true;
+        const holdingLabels = getHoldingLabels(portfolio.settings);
 
         let holdings = portfolio.holdings;
         if (activeOnly) {
           holdings = holdings.filter((h) => h.active);
         }
-
         if (args.platform) {
           const p = String(args.platform).toLowerCase();
           holdings = holdings.filter((h) => h.platform.toLowerCase().includes(p));
         }
-
         if (args.category) {
           const c = String(args.category).toLowerCase();
           holdings = holdings.filter((h) => h.accountCategory.toLowerCase().includes(c));
@@ -253,20 +95,31 @@ export async function executeAegisTool(
 
         const enrichedHoldings = holdings.map((h) => {
           const line = rows.find((r) => r.holdingId === h.id);
+          const customLabels: Record<string, string> = {};
+          holdingLabels.forEach((lbl) => {
+            const val = (h as Record<string, unknown>)[lbl.id];
+            if (typeof val === "string" && val) customLabels[lbl.id] = val;
+          });
           return {
             id: h.id,
             asset: h.asset,
             symbol: h.assetSymbol,
+            assetType: h.assetType,
             amount: line ? line.amount : 0,
             price: line ? line.price : 0,
             currentValue: line ? formatIdr(line.value) : "Rp 0",
             currentValueRaw: line ? line.value : 0,
             platform: h.platform,
-            category: h.accountCategory,
+            label: h.label,
+            accountCategory: h.accountCategory,
+            investmentType: h.investmentType,
+            assetMedium: h.assetMedium,
             riskFactor: h.riskFactor,
             liquidity: h.liquidity,
+            source: h.source,
             active: h.active,
             notes: h.notes,
+            ...(Object.keys(customLabels).length > 0 ? { customLabels } : {}),
           };
         });
 
@@ -285,11 +138,10 @@ export async function executeAegisTool(
       }
 
       case "aegis_run_dss_rebalance": {
-        const dss = buildDssPayload(portfolio, args.snapshotId);
+        const portfolio = await getPortfolioForUser(userId);
+        const dss = buildDssPayload(portfolio, args.snapshotId ? String(args.snapshotId) : undefined);
         if (!dss) {
-          return {
-            text: "No snapshot data available in Aegis to run DSS rebalance analysis.",
-          };
+          return { text: "No snapshot data available in Aegis to run DSS rebalance analysis." };
         }
 
         const totalVal = dss.total;
@@ -324,20 +176,23 @@ export async function executeAegisTool(
           };
         });
 
-        const result = {
-          portfolioTotal: formatIdr(totalVal),
-          weightedRiskScore: dss.weightedRiskScore.toFixed(2),
-          riskLabel: dss.riskLabel,
-          rebalanceRecommendations: rebalanceAnalysis,
-          warnings: dss.warnings,
-        };
-
         return {
-          text: JSON.stringify(result, null, 2),
+          text: JSON.stringify(
+            {
+              portfolioTotal: formatIdr(totalVal),
+              weightedRiskScore: dss.weightedRiskScore.toFixed(2),
+              riskLabel: dss.riskLabel,
+              rebalanceRecommendations: rebalanceAnalysis,
+              warnings: dss.warnings,
+            },
+            null,
+            2,
+          ),
         };
       }
 
       case "aegis_get_cashflow": {
+        const portfolio = await getPortfolioForUser(userId);
         let records = portfolio.cashflow.records;
         if (args.year) {
           records = records.filter((r) => r.year === Number(args.year));
@@ -359,19 +214,13 @@ export async function executeAegisTool(
         });
 
         return {
-          text: JSON.stringify(
-            {
-              count: summary.length,
-              cashflowHistory: summary,
-            },
-            null,
-            2,
-          ),
+          text: JSON.stringify({ count: summary.length, cashflowHistory: summary }, null, 2),
         };
       }
 
       case "aegis_get_snapshots": {
-        const limit = args.limit || 12;
+        const portfolio = await getPortfolioForUser(userId);
+        const limit = Number(args.limit) || 12;
         const snapshots = portfolio.snapshots
           .slice()
           .sort((a, b) => b.date.localeCompare(a.date))
@@ -385,11 +234,137 @@ export async function executeAegisTool(
             holdingsCount: s.lines.length,
           }));
 
+        return { text: JSON.stringify({ count: snapshots.length, snapshots }, null, 2) };
+      }
+
+      case "aegis_add_or_update_holding": {
+        const res = await addOrUpdateHolding(userId, {
+          ...(args.id ? { id: String(args.id) } : {}),
+          ...(args.active !== undefined ? { active: Boolean(args.active) } : {}),
+          asset: String(args.asset),
+          ...(args.assetSymbol !== undefined ? { assetSymbol: String(args.assetSymbol) } : {}),
+          ...(args.assetType !== undefined ? { assetType: String(args.assetType) } : {}),
+          ...(args.platform !== undefined ? { platform: String(args.platform) } : {}),
+          ...(args.label !== undefined ? { label: String(args.label) } : {}),
+          ...(args.accountCategory !== undefined ? { accountCategory: String(args.accountCategory) } : {}),
+          ...(args.investmentType !== undefined ? { investmentType: String(args.investmentType) } : {}),
+          ...(args.assetMedium !== undefined ? { assetMedium: String(args.assetMedium) } : {}),
+          ...(args.riskFactor !== undefined ? { riskFactor: String(args.riskFactor) } : {}),
+          ...(args.liquidity !== undefined ? { liquidity: String(args.liquidity) } : {}),
+          ...(args.notes !== undefined ? { notes: String(args.notes) } : {}),
+          ...(args.customFields && typeof args.customFields === "object"
+            ? { customFields: args.customFields as Record<string, string> }
+            : {}),
+        });
+
+        return { text: JSON.stringify(res, null, 2) };
+      }
+
+      case "aegis_batch_update_holdings": {
+        const updates = Array.isArray(args.updates)
+          ? (args.updates as Array<{ idOrAsset: string; patch: Record<string, unknown> }>)
+          : [];
+        const res = await batchUpdateHoldingsForUser(userId, updates);
+        return { text: JSON.stringify(res, null, 2) };
+      }
+
+      case "aegis_record_cashflow": {
+        const res = await recordCashflow(userId, {
+          year: Number(args.year),
+          month: Number(args.month),
+          type: args.type === "allocation" ? "allocation" : "income",
+          categoryOrSourceName: String(args.categoryOrSourceName ?? ""),
+          amount: Number(args.amount),
+          notes: args.notes ? String(args.notes) : undefined,
+        });
+        return { text: JSON.stringify(res, null, 2) };
+      }
+
+      case "aegis_get_master_data": {
+        const masterData = await getMasterDataForUser(userId);
+        if (args.category) {
+          const cat = String(args.category);
+          return {
+            text: JSON.stringify(
+              {
+                category: cat,
+                items: masterData.masters[cat] || [],
+                availableCategories: Object.keys(masterData.masters),
+              },
+              null,
+              2,
+            ),
+          };
+        }
+        return { text: JSON.stringify(masterData, null, 2) };
+      }
+
+      case "aegis_upsert_master_item": {
+        const res = await upsertMasterItemForUser(userId, {
+          category: String(args.category),
+          id: args.id ? String(args.id) : undefined,
+          name: String(args.name),
+          symbol: args.symbol !== undefined ? String(args.symbol) : undefined,
+          type: args.type !== undefined ? String(args.type) : undefined,
+          priceSource: args.priceSource as Parameters<typeof upsertMasterItemForUser>[1]["priceSource"],
+          priceTicker: args.priceTicker !== undefined ? String(args.priceTicker) : undefined,
+          priceUnit: args.priceUnit as Parameters<typeof upsertMasterItemForUser>[1]["priceUnit"],
+        });
+        return { text: JSON.stringify(res, null, 2) };
+      }
+
+      case "aegis_delete_master_item": {
+        const res = await deleteMasterItemForUser(userId, {
+          category: String(args.category),
+          idOrName: String(args.idOrName),
+        });
+        return { text: JSON.stringify(res, null, 2) };
+      }
+
+      case "aegis_manage_holding_categories": {
+        const res = await manageHoldingCategoriesForUser(userId, {
+          action: (args.action === "add" || args.action === "rename" ? args.action : "list"),
+          id: args.id ? String(args.id) : undefined,
+          name: args.name ? String(args.name) : undefined,
+        });
+        return { text: JSON.stringify(res, null, 2) };
+      }
+
+      case "aegis_test_asset_price": {
+        const portfolio = await getPortfolioForUser(userId);
+        const sym = String(args.symbol || args.asset || "").trim().toUpperCase();
+        const live = await resolveLivePrices({
+          holdings: [
+            {
+              id: "mcp-test",
+              asset: String(args.asset || sym),
+              assetSymbol: sym,
+              priceSource: args.priceSource || "auto",
+              priceTicker: args.priceTicker || "",
+              priceUnit: args.priceUnit || "toz",
+            },
+          ],
+          alphaVantageApiKey: portfolio.settings.priceServices.alphaVantageApiKey,
+          finnhubApiKey: portfolio.settings.priceServices.finnhubApiKey,
+          metalsDevApiKey: portfolio.settings.priceServices.metalsDevApiKey,
+          coinGeckoApiKey: portfolio.settings.priceServices.coinGeckoApiKey,
+          coinMarketCapApiKey: portfolio.settings.priceServices.coinMarketCapApiKey,
+          twelveDataApiKey: portfolio.settings.priceServices.twelveDataApiKey,
+        });
+
+        const price = live.holdingPrices["mcp-test"] ?? live.prices[sym];
+        const source = live.holdingSources["mcp-test"] ?? live.sources[sym];
+        const ticker = live.holdingSourceTickers["mcp-test"] ?? live.sourceTickers[sym];
+
         return {
           text: JSON.stringify(
             {
-              count: snapshots.length,
-              snapshots,
+              symbol: sym,
+              found: Number.isFinite(price),
+              priceIdr: Number.isFinite(price) ? price : null,
+              priceFormatted: Number.isFinite(price) ? formatIdr(price) : null,
+              resolvedSource: source || null,
+              resolvedTicker: ticker || null,
             },
             null,
             2,
@@ -397,46 +372,31 @@ export async function executeAegisTool(
         };
       }
 
-      case "aegis_add_or_update_holding": {
-        const res = await addOrUpdateHolding(userId, {
-          asset: args.asset,
-          assetSymbol: args.assetSymbol || args.asset,
-          platform: args.platform || "Manual",
-          accountCategory: args.accountCategory || "General",
-          riskFactor: args.riskFactor || "Medium Risk",
-          liquidity: args.liquidity || "Semi-Liquid (2-7d)",
-          notes: args.notes || "",
-        });
-
-        return {
-          text: JSON.stringify(res, null, 2),
-        };
+      case "aegis_create_backup": {
+        const res = await createMcpBackup(
+          userId,
+          String(args.label || "MCP Cloud Backup"),
+          String(args.reason || "mcp_manual"),
+        );
+        return { text: JSON.stringify({ success: true, backup: res }, null, 2) };
       }
 
-      case "aegis_record_cashflow": {
-        const res = await recordCashflow(userId, {
-          year: Number(args.year),
-          month: Number(args.month),
-          type: args.type,
-          categoryOrSourceName: args.categoryOrSourceName,
-          amount: Number(args.amount),
-          notes: args.notes,
-        });
+      case "aegis_list_backups": {
+        const backups = await listMcpBackups(userId);
+        return { text: JSON.stringify({ count: backups.length, backups }, null, 2) };
+      }
 
-        return {
-          text: JSON.stringify(res, null, 2),
-        };
+      case "aegis_restore_backup": {
+        const res = await restoreMcpBackup(userId, String(args.backupId));
+        return { text: JSON.stringify(res, null, 2) };
       }
 
       default:
-        return {
-          text: `Unknown tool: '${toolName}'`,
-          isError: true,
-        };
+        return { text: `Unknown tool: '${toolName}'`, isError: true };
     }
-  } catch (error: any) {
+  } catch (error: unknown) {
     return {
-      text: `Error executing ${toolName}: ${error?.message || String(error)}`,
+      text: `Error executing ${toolName}: ${error instanceof Error ? error.message : String(error)}`,
       isError: true,
     };
   }

@@ -1,12 +1,13 @@
+import type { Firestore } from "firebase-admin/firestore";
 import { getAdminFirestore } from "./firebase-admin";
 import {
   emptyPortfolio,
+  getHoldingLabels,
+  holdingFieldByMasterKey,
   normalizePortfolioData,
   type PortfolioData,
   type Holding,
-  type Snapshot,
   type HoldingSnapshot,
-  type CashflowRecord,
   type MasterItem,
 } from "@/lib/portfolio";
 import { loadPortfolioFromFirestore } from "@/lib/firestore-portfolio";
@@ -22,6 +23,8 @@ const AUTO_ASSETS_COLLECTION = "aegis_portfolio_assets";
 const INCOME_SOURCES_COLLECTION = "aegis_income_sources";
 const EXPENSE_CATEGORIES_COLLECTION = "aegis_expense_categories";
 const CASHFLOW_RECORDS_COLLECTION = "aegis_cashflow_records";
+const SHARE_TOKENS_COLLECTION = "aegis_share_tokens";
+const BACKUPS_COLLECTION = "aegis_backups";
 
 const masterCollections: Record<string, string> = {
   assets: "aegis_assets",
@@ -34,15 +37,17 @@ const masterCollections: Record<string, string> = {
   liquidities: "aegis_liquidities",
 };
 
+function masterCollectionName(key: string) {
+  return masterCollections[key] || `aegis_custom_${key}`;
+}
+
 export function normalizeSnapshotDate(raw: string): string {
   if (!raw) return "";
   const trimmed = raw.trim();
-  // Handle DD/MM/YYYY
   if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(trimmed)) {
     const [d, m, y] = trimmed.split("/");
     return `${y.padStart(4, "0")}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
   }
-  // Handle DD-MM-YYYY
   if (/^\d{1,2}-\d{1,2}-\d{4}$/.test(trimmed)) {
     const [d, m, y] = trimmed.split("-");
     return `${y.padStart(4, "0")}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
@@ -50,44 +55,24 @@ export function normalizeSnapshotDate(raw: string): string {
   return trimmed;
 }
 
-export async function getPortfolioForUser(userId: string): Promise<PortfolioData> {
-  const adminDb = getAdminFirestore();
-
-  if (!adminDb) {
-    // Fallback to client Firestore SDK if Admin SDK is not configured
-    try {
-      const res = await loadPortfolioFromFirestore(userId);
-      return res.data;
-    } catch (err) {
-      console.error("[Aegis MCP] Fallback loadPortfolioFromFirestore error:", err);
-      throw new Error(
-        "Firebase Admin credentials are not configured and client fallback failed. Please configure FIREBASE_CLIENT_EMAIL and FIREBASE_PRIVATE_KEY in Vercel environment variables.",
-      );
-    }
-  }
-
-  // Resolve which user document actually holds the most recent active portfolio data
-  // (In Aegis, users might have data stored under user.email or user.uid)
-  let targetUserId = userId;
-  const initialUserDoc = adminDb.collection(USER_COLLECTION).doc(targetUserId);
+export async function resolveEffectiveUserId(adminDb: Firestore, userId: string): Promise<string> {
+  const initialUserDoc = adminDb.collection(USER_COLLECTION).doc(userId);
   const initialProfileSnap = await initialUserDoc.collection(PROFILE_COLLECTION).doc(PROFILE_DOC).get();
 
-  const candidateIds = new Set<string>([targetUserId]);
+  const candidateIds = new Set<string>([userId]);
   if (initialProfileSnap.exists) {
     const email = initialProfileSnap.data()?.email;
     if (email) candidateIds.add(String(email));
   }
 
-  // Check existing user docs in Firestore
   try {
     const allUsersSnap = await adminDb.collection(USER_COLLECTION).limit(10).get();
     allUsersSnap.docs.forEach((doc) => candidateIds.add(doc.id));
-  } catch (err) {
-    console.warn("[Aegis MCP] Error listing user candidate docs:", err);
+  } catch {
+    // Ignore listing error
   }
 
-  // Find candidate document with the latest snapshot date
-  let bestUserId = targetUserId;
+  let bestUserId = userId;
   let bestLatestDate = "";
 
   for (const cId of candidateIds) {
@@ -108,7 +93,35 @@ export async function getPortfolioForUser(userId: string): Promise<PortfolioData
     }
   }
 
-  targetUserId = bestUserId;
+  return bestUserId;
+}
+
+function requireAdminDb(): Firestore {
+  const adminDb = getAdminFirestore();
+  if (!adminDb) {
+    throw new Error(
+      "Firebase Admin SDK is required for write operations. Please configure FIREBASE_CLIENT_EMAIL and FIREBASE_PRIVATE_KEY (or FIREBASE_SERVICE_ACCOUNT) in environment variables.",
+    );
+  }
+  return adminDb;
+}
+
+export async function getPortfolioForUser(userId: string): Promise<PortfolioData> {
+  const adminDb = getAdminFirestore();
+
+  if (!adminDb) {
+    try {
+      const res = await loadPortfolioFromFirestore(userId);
+      return res.data;
+    } catch (err) {
+      console.error("[Aegis MCP] Fallback loadPortfolioFromFirestore error:", err);
+      throw new Error(
+        "Firebase Admin credentials are not configured and client fallback failed. Please configure FIREBASE_CLIENT_EMAIL and FIREBASE_PRIVATE_KEY in environment variables.",
+      );
+    }
+  }
+
+  const targetUserId = await resolveEffectiveUserId(adminDb, userId);
   const userRef = adminDb.collection(USER_COLLECTION).doc(targetUserId);
   const profileSnap = await userRef.collection(PROFILE_COLLECTION).doc(PROFILE_DOC).get();
 
@@ -130,11 +143,12 @@ export async function getPortfolioForUser(userId: string): Promise<PortfolioData
     }
   }
 
-  // Load masters
-  const masterKeys = Object.keys(masterCollections);
+  const holdingLabels = getHoldingLabels(data.settings);
+  const activeMasterKeys = Array.from(new Set(["assets", "platforms", ...Object.keys(masterCollections), ...holdingLabels.map((l) => l.id)]));
+
   await Promise.all(
-    masterKeys.map(async (key) => {
-      const colName = masterCollections[key];
+    activeMasterKeys.map(async (key) => {
+      const colName = masterCollectionName(key);
       const snap = await userRef.collection(colName).orderBy("name").get();
       if (!snap.empty) {
         const items: MasterItem[] = snap.docs.map((doc) => {
@@ -154,11 +168,12 @@ export async function getPortfolioForUser(userId: string): Promise<PortfolioData
     }),
   );
 
-  // Load holdings
   const holdingsSnap = await userRef.collection(HOLDINGS_COLLECTION).orderBy("asset").get();
   data.holdings = holdingsSnap.docs.map((doc) => {
     const d = doc.data();
+    const base: Record<string, unknown> = { ...d };
     return {
+      ...base,
       id: doc.id,
       active: Boolean(d.active ?? true),
       label: String(d.label ?? ""),
@@ -175,10 +190,9 @@ export async function getPortfolioForUser(userId: string): Promise<PortfolioData
       source: d.source ?? "manual",
       externalId: d.externalId,
       autoPortfolioAssetId: d.autoPortfolioAssetId,
-    };
+    } as Holding;
   });
 
-  // Load all snapshots (without limit to guarantee complete history)
   const snapshotsSnap = await userRef.collection(SNAPSHOTS_COLLECTION).get();
   const loadedSnapshots = await Promise.all(
     snapshotsSnap.docs.map(async (snapDoc) => {
@@ -208,11 +222,9 @@ export async function getPortfolioForUser(userId: string): Promise<PortfolioData
     }),
   );
 
-  // Sort descending by normalized ISO date
   loadedSnapshots.sort((a, b) => b.date.localeCompare(a.date));
   data.snapshots = loadedSnapshots;
 
-  // Load cashflow
   const cashflowSnap = await userRef.collection(CASHFLOW_RECORDS_COLLECTION).get();
   data.cashflow.records = cashflowSnap.docs.map((doc) => {
     const d = doc.data();
@@ -249,40 +261,64 @@ export async function getPortfolioForUser(userId: string): Promise<PortfolioData
     };
   });
 
+  const [connectionsSnap, autoAssetsSnap, shareSnap] = await Promise.all([
+    userRef.collection(AUTO_CONNECTIONS_COLLECTION).get(),
+    userRef.collection(AUTO_ASSETS_COLLECTION).get(),
+    userRef.collection(SHARE_TOKENS_COLLECTION).get(),
+  ]);
+
+  data.autoPortfolio.connections = connectionsSnap.docs.map((d) => ({
+    ...(d.data() as unknown as PortfolioData["autoPortfolio"]["connections"][number]),
+    id: d.id,
+  }));
+  data.autoPortfolio.assets = autoAssetsSnap.docs.map((d) => ({
+    ...(d.data() as unknown as PortfolioData["autoPortfolio"]["assets"][number]),
+    id: d.id,
+  }));
+  data.shareTokens = shareSnap.docs.map((d) => ({
+    ...(d.data() as unknown as PortfolioData["shareTokens"][number]),
+    token: d.id,
+  }));
+
   return normalizePortfolioData(data);
 }
 
 export async function addOrUpdateHolding(
   userId: string,
-  holdingInput: Partial<Holding> & { asset: string },
+  holdingInput: Partial<Holding> & { asset?: string; customFields?: Record<string, string> },
 ): Promise<{ success: boolean; id: string; message: string }> {
-  const adminDb = getAdminFirestore();
-  if (!adminDb) {
-    throw new Error("Firebase Admin SDK is required for write operations. Please configure service account in Vercel.");
-  }
-
-  const userRef = adminDb.collection(USER_COLLECTION).doc(userId);
+  const adminDb = requireAdminDb();
+  const effectiveUserId = await resolveEffectiveUserId(adminDb, userId);
+  const userRef = adminDb.collection(USER_COLLECTION).doc(effectiveUserId);
   const holdingsCol = userRef.collection(HOLDINGS_COLLECTION);
 
   let holdingId = holdingInput.id;
-
-  if (!holdingId) {
-    // Check if an existing holding with the same asset symbol/name exists
+  if (!holdingId && holdingInput.asset) {
     const existing = await holdingsCol.where("asset", "==", holdingInput.asset).limit(1).get();
     if (!existing.empty) {
       holdingId = existing.docs[0].id;
-    } else {
-      holdingId = holdingsCol.doc().id;
     }
+  }
+  if (!holdingId) {
+    holdingId = holdingsCol.doc().id;
   }
 
   const holdingDoc = holdingsCol.doc(holdingId);
   const currentSnap = await holdingDoc.get();
   const currentData = currentSnap.data() || {};
 
+  const { customFields, ...restInput } = holdingInput;
+  const cleanedCustom: Record<string, string> = {};
+  if (customFields && typeof customFields === "object") {
+    for (const [k, v] of Object.entries(customFields)) {
+      if (typeof v === "string") cleanedCustom[k] = v;
+    }
+  }
+
   const updatedRecord = {
     ...currentData,
-    ...holdingInput,
+    ...restInput,
+    ...cleanedCustom,
     id: holdingId,
     active: holdingInput.active ?? currentData.active ?? true,
     updatedAt: new Date().toISOString(),
@@ -293,7 +329,322 @@ export async function addOrUpdateHolding(
   return {
     success: true,
     id: holdingId,
-    message: currentSnap.exists ? `Holding '${holdingInput.asset}' updated.` : `Holding '${holdingInput.asset}' created.`,
+    message: currentSnap.exists
+      ? `Holding '${updatedRecord.asset || holdingId}' updated.`
+      : `Holding '${updatedRecord.asset || holdingId}' created.`,
+  };
+}
+
+export async function batchUpdateHoldingsForUser(
+  userId: string,
+  updates: Array<{ idOrAsset: string; patch: Partial<Holding> & Record<string, unknown> }>,
+): Promise<{ success: boolean; backupId: string; updatedCount: number; skipped: string[] }> {
+  const adminDb = requireAdminDb();
+  const effectiveUserId = await resolveEffectiveUserId(adminDb, userId);
+  const backup = await createMcpBackup(effectiveUserId, "Auto backup before AI batch holding edit", "mcp_batch_update");
+
+  const userRef = adminDb.collection(USER_COLLECTION).doc(effectiveUserId);
+  const holdingsSnap = await userRef.collection(HOLDINGS_COLLECTION).get();
+  const docs = holdingsSnap.docs;
+
+  let updatedCount = 0;
+  const skipped: string[] = [];
+
+  for (const item of updates) {
+    const target = item.idOrAsset.trim();
+    const match =
+      docs.find((d) => d.id === target) ??
+      docs.find((d) => String(d.data().asset ?? "").toLowerCase() === target.toLowerCase());
+    if (!match) {
+      skipped.push(target);
+      continue;
+    }
+    await match.ref.set(
+      {
+        ...item.patch,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true },
+    );
+    updatedCount += 1;
+  }
+
+  return {
+    success: true,
+    backupId: backup.id,
+    updatedCount,
+    skipped,
+  };
+}
+
+export async function getMasterDataForUser(userId: string) {
+  const portfolio = await getPortfolioForUser(userId);
+  return {
+    holdingLabels: getHoldingLabels(portfolio.settings),
+    masters: portfolio.masters,
+  };
+}
+
+export async function upsertMasterItemForUser(
+  userId: string,
+  input: {
+    category: string;
+    id?: string;
+    name: string;
+    symbol?: string;
+    type?: string;
+    priceSource?: MasterItem["priceSource"];
+    priceTicker?: string;
+    priceUnit?: MasterItem["priceUnit"];
+  },
+): Promise<{ success: boolean; category: string; item: MasterItem; propagatedHoldingsCount: number }> {
+  const adminDb = requireAdminDb();
+  const effectiveUserId = await resolveEffectiveUserId(adminDb, userId);
+  const userRef = adminDb.collection(USER_COLLECTION).doc(effectiveUserId);
+  const colRef = userRef.collection(masterCollectionName(input.category));
+
+  let docRef = input.id ? colRef.doc(input.id) : null;
+  if (!docRef) {
+    const allSnap = await colRef.get();
+    const byName = allSnap.docs.find((d) => String(d.data().name ?? "").toLowerCase() === input.name.trim().toLowerCase());
+    const bySymbol =
+      !byName && input.symbol
+        ? allSnap.docs.find((d) => String(d.data().symbol ?? "").toLowerCase() === input.symbol!.trim().toLowerCase())
+        : undefined;
+    docRef = (byName ?? bySymbol)?.ref ?? colRef.doc();
+  }
+
+  const prevSnap = await docRef.get();
+  const prevData = prevSnap.data() || {};
+  const previousName = String(prevData.name ?? "");
+  const nextName = input.name.trim();
+
+  const item: MasterItem = {
+    id: docRef.id,
+    name: nextName,
+    symbol: input.symbol !== undefined ? input.symbol.trim().toUpperCase() : String(prevData.symbol ?? ""),
+    type: input.type !== undefined ? input.type.trim() : String(prevData.type ?? ""),
+    priceSource: input.priceSource ?? (prevData.priceSource as MasterItem["priceSource"]) ?? "auto",
+    priceTicker: input.priceTicker !== undefined ? input.priceTicker.trim() : String(prevData.priceTicker ?? ""),
+    priceUnit: input.priceUnit ?? (prevData.priceUnit as MasterItem["priceUnit"]) ?? "toz",
+  };
+
+  await docRef.set(
+    {
+      ...item,
+      updatedAt: new Date().toISOString(),
+    },
+    { merge: true },
+  );
+
+  // Propagate rename to holdings if name changed
+  let propagatedHoldingsCount = 0;
+  if (previousName && previousName !== nextName) {
+    const holdingField = holdingFieldByMasterKey[input.category] || input.category;
+    const holdingsSnap = await userRef.collection(HOLDINGS_COLLECTION).where(holdingField, "==", previousName).get();
+    if (!holdingsSnap.empty) {
+      const batch = adminDb.batch();
+      holdingsSnap.docs.forEach((hDoc) => {
+        batch.set(hDoc.ref, { [holdingField]: nextName, updatedAt: new Date().toISOString() }, { merge: true });
+        propagatedHoldingsCount += 1;
+      });
+      await batch.commit();
+    }
+  }
+
+  return {
+    success: true,
+    category: input.category,
+    item,
+    propagatedHoldingsCount,
+  };
+}
+
+export async function deleteMasterItemForUser(
+  userId: string,
+  input: { category: string; idOrName: string },
+): Promise<{ success: boolean; message: string }> {
+  const adminDb = requireAdminDb();
+  const effectiveUserId = await resolveEffectiveUserId(adminDb, userId);
+  const colRef = adminDb.collection(USER_COLLECTION).doc(effectiveUserId).collection(masterCollectionName(input.category));
+
+  const direct = await colRef.doc(input.idOrName).get();
+  if (direct.exists) {
+    await direct.ref.delete();
+    return { success: true, message: `Deleted '${input.idOrName}' from '${input.category}'.` };
+  }
+
+  const allSnap = await colRef.get();
+  const byName = allSnap.docs.find((d) => String(d.data().name ?? "").toLowerCase() === input.idOrName.trim().toLowerCase());
+  if (!byName) {
+    return { success: false, message: `Item '${input.idOrName}' not found in '${input.category}'.` };
+  }
+
+  await byName.ref.delete();
+  return { success: true, message: `Deleted '${byName.data().name}' from '${input.category}'.` };
+}
+
+export async function manageHoldingCategoriesForUser(
+  userId: string,
+  input: { action: "list" | "add" | "rename"; id?: string; name?: string },
+) {
+  const portfolio = await getPortfolioForUser(userId);
+  const currentLabels = getHoldingLabels(portfolio.settings);
+
+  if (input.action === "list") {
+    return { success: true, holdingLabels: currentLabels };
+  }
+
+  const adminDb = requireAdminDb();
+  const effectiveUserId = await resolveEffectiveUserId(adminDb, userId);
+  const profileRef = adminDb.collection(USER_COLLECTION).doc(effectiveUserId).collection(PROFILE_COLLECTION).doc(PROFILE_DOC);
+
+  if (input.action === "add") {
+    const cleanName = String(input.name ?? "").trim();
+    if (!cleanName) throw new Error("Category name is required for 'add'.");
+    const slugId = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "custom";
+    const uniqueId = `${slugId}-${Math.random().toString(36).substring(2, 7)}`;
+    const nextLabels = [...currentLabels, { id: uniqueId, name: cleanName }];
+    await profileRef.set({ settings: { holdingLabels: nextLabels }, updatedAt: new Date().toISOString() }, { merge: true });
+    return { success: true, added: { id: uniqueId, name: cleanName }, holdingLabels: nextLabels };
+  }
+
+  if (input.action === "rename") {
+    const targetId = String(input.id ?? "").trim();
+    const cleanName = String(input.name ?? "").trim();
+    if (!targetId || !cleanName) throw new Error("Both 'id' and 'name' are required for 'rename'.");
+    const nextLabels = currentLabels.map((l) => (l.id === targetId ? { ...l, name: cleanName } : l));
+    await profileRef.set({ settings: { holdingLabels: nextLabels }, updatedAt: new Date().toISOString() }, { merge: true });
+    return { success: true, holdingLabels: nextLabels };
+  }
+
+  throw new Error("Unsupported action.");
+}
+
+export async function createMcpBackup(userId: string, label: string, reason = "mcp") {
+  const adminDb = requireAdminDb();
+  const effectiveUserId = await resolveEffectiveUserId(adminDb, userId);
+  const portfolio = await getPortfolioForUser(effectiveUserId);
+
+  const sanitized: PortfolioData = {
+    ...portfolio,
+    settings: {
+      ...portfolio.settings,
+      priceServices: {
+        ...portfolio.settings.priceServices,
+        alphaVantageApiKey: "",
+        finnhubApiKey: "",
+        metalsDevApiKey: "",
+        coinGeckoApiKey: "",
+        coinMarketCapApiKey: "",
+        twelveDataApiKey: "",
+      },
+      ai: { ...portfolio.settings.ai, apiKey: "" },
+      mcp: { enabled: portfolio.settings.mcp?.enabled ?? true, apiKey: "" },
+    },
+  };
+
+  const createdAt = new Date().toISOString();
+  const id = `backup_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const summary = {
+    holdings: sanitized.holdings.length,
+    snapshots: sanitized.snapshots.length,
+    cashflowRecords: sanitized.cashflow.records.length,
+    masterAssets: (sanitized.masters.assets ?? []).length,
+  };
+
+  await adminDb
+    .collection(USER_COLLECTION)
+    .doc(effectiveUserId)
+    .collection(BACKUPS_COLLECTION)
+    .doc(id)
+    .set({
+      id,
+      label: label.trim() || "MCP Backup",
+      reason,
+      createdAt,
+      summary,
+      payloadJson: JSON.stringify(sanitized),
+    });
+
+  return { id, label: label.trim() || "MCP Backup", reason, createdAt, summary };
+}
+
+export async function listMcpBackups(userId: string) {
+  const adminDb = requireAdminDb();
+  const effectiveUserId = await resolveEffectiveUserId(adminDb, userId);
+  const snap = await adminDb
+    .collection(USER_COLLECTION)
+    .doc(effectiveUserId)
+    .collection(BACKUPS_COLLECTION)
+    .orderBy("createdAt", "desc")
+    .limit(15)
+    .get();
+
+  return snap.docs.map((d) => {
+    const data = d.data();
+    return {
+      id: d.id,
+      label: String(data.label ?? "Backup"),
+      reason: String(data.reason ?? "manual"),
+      createdAt: String(data.createdAt ?? ""),
+      summary: data.summary ?? {},
+    };
+  });
+}
+
+export async function restoreMcpBackup(userId: string, backupId: string) {
+  const adminDb = requireAdminDb();
+  const effectiveUserId = await resolveEffectiveUserId(adminDb, userId);
+  const userRef = adminDb.collection(USER_COLLECTION).doc(effectiveUserId);
+  const backupDoc = await userRef.collection(BACKUPS_COLLECTION).doc(backupId).get();
+  if (!backupDoc.exists) {
+    throw new Error(`Backup '${backupId}' not found.`);
+  }
+
+  const raw = backupDoc.data()?.payloadJson;
+  if (typeof raw !== "string") {
+    throw new Error("Invalid backup payload.");
+  }
+
+  const parsed = normalizePortfolioData(JSON.parse(raw) as PortfolioData);
+
+  // Save a pre-restore safety backup first
+  const safetyBackup = await createMcpBackup(effectiveUserId, `Pre-restore safety (${backupId})`, "pre_restore");
+
+  // Restore masters & holdings & holdingLabels
+  const batch = adminDb.batch();
+  batch.set(
+    userRef.collection(PROFILE_COLLECTION).doc(PROFILE_DOC),
+    {
+      settings: {
+        holdingLabels: parsed.settings.holdingLabels,
+        dss: parsed.settings.dss,
+      },
+      updatedAt: new Date().toISOString(),
+    },
+    { merge: true },
+  );
+
+  for (const [key, items] of Object.entries(parsed.masters)) {
+    const colName = masterCollectionName(key);
+    items.forEach((item) => {
+      batch.set(userRef.collection(colName).doc(item.id), item);
+    });
+  }
+
+  parsed.holdings.forEach((holding) => {
+    batch.set(userRef.collection(HOLDINGS_COLLECTION).doc(holding.id), holding);
+  });
+
+  await batch.commit();
+
+  return {
+    success: true,
+    restoredBackupId: backupId,
+    safetyBackupId: safetyBackup.id,
+    restoredHoldings: parsed.holdings.length,
+    restoredMasterCategories: Object.keys(parsed.masters).length,
   };
 }
 
@@ -308,12 +659,9 @@ export async function recordCashflow(
     notes?: string;
   },
 ): Promise<{ success: boolean; message: string }> {
-  const adminDb = getAdminFirestore();
-  if (!adminDb) {
-    throw new Error("Firebase Admin SDK is required for write operations.");
-  }
-
-  const userRef = adminDb.collection(USER_COLLECTION).doc(userId);
+  const adminDb = requireAdminDb();
+  const effectiveUserId = await resolveEffectiveUserId(adminDb, userId);
+  const userRef = adminDb.collection(USER_COLLECTION).doc(effectiveUserId);
   const docId = `${entry.year}-${String(entry.month).padStart(2, "0")}`;
   const recordDoc = userRef.collection(CASHFLOW_RECORDS_COLLECTION).doc(docId);
   const snap = await recordDoc.get();
@@ -334,6 +682,7 @@ export async function recordCashflow(
     recordData?.incomes.push({
       id,
       sourceId: entry.categoryOrSourceName,
+      name: entry.categoryOrSourceName,
       amount: entry.amount,
       notes: entry.notes || "",
     });
@@ -341,6 +690,7 @@ export async function recordCashflow(
     recordData?.allocations.push({
       id,
       categoryId: entry.categoryOrSourceName,
+      name: entry.categoryOrSourceName,
       amount: entry.amount,
       notes: entry.notes || "",
     });

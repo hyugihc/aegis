@@ -29,7 +29,8 @@ const platforms: Array<{
   { id: "okx", label: "OKX", fields: ["apiKey", "apiSecret", "passphrase"] },
   { id: "mexc", label: "MEXC", fields: ["apiKey", "apiSecret"] },
   { id: "ibkr", label: "IBKR", fields: ["sessionToken"], metadataFields: ["publicAddress", "baseUrl"] },
-  { id: "wallet", label: "Wallet", fields: ["apiKey"], metadataFields: ["publicAddress", "network"] },
+  { id: "bitcoin", label: "Bitcoin Wallet (BTC)", fields: [], metadataFields: ["publicAddress"] },
+  { id: "wallet", label: "EVM / Crypto Wallet", fields: ["apiKey"], metadataFields: ["publicAddress", "network"] },
   { id: "etoro", label: "Etoro", fields: ["apiKey", "apiSecret"] },
 ];
 
@@ -40,6 +41,7 @@ const networkOptions = [
   { value: "arbitrum", label: "Arbitrum" },
   { value: "optimism", label: "Optimism" },
   { value: "avalanche", label: "Avalanche" },
+  { value: "bitcoin", label: "Bitcoin (BTC)" },
 ];
 
 function statusClass(status: AutoPortfolioConnection["status"]) {
@@ -166,7 +168,19 @@ export function AutoPortfolioPage({ data, onChange }: { data: PortfolioData; onC
         autoPortfolio: {
           connections: connections.map((item) =>
             item.id === connection.id
-              ? { ...item, status: "active", isVerified: true, hasCredentials: connection.platform === "ibkr" ? false : true, lastSyncedAt: syncedAt, lastError: undefined }
+              ? {
+                  ...item,
+                  status: "active",
+                  isVerified: true,
+                  hasCredentials:
+                    connection.platform === "ibkr" || connection.platform === "bitcoin"
+                      ? false
+                      : connection.platform === "wallet"
+                        ? connection.hasCredentials
+                        : true,
+                  lastSyncedAt: syncedAt,
+                  lastError: undefined,
+                }
               : item,
           ),
           assets: [...data.autoPortfolio.assets.filter((asset) => asset.connectionId !== connection.id), ...assets],
@@ -407,13 +421,16 @@ function ConnectionEditor({
   const [draft, setDraft] = useState(connection);
   const [credentialDraft, setCredentialDraft] = useState(credentials);
   const platform = platforms.find((item) => item.id === draft.platform) ?? platforms[0];
-  const requiresCredentials = draft.platform !== "wallet" || credentialDraft.apiKey.trim() !== "";
+  const isBitcoinMode = draft.platform === "bitcoin" || (draft.platform === "wallet" && draft.network === "bitcoin");
+  const requiresCredentials = draft.platform !== "wallet" && draft.platform !== "bitcoin" || (draft.platform === "wallet" && draft.network !== "bitcoin" && credentialDraft.apiKey.trim() !== "");
   const hasCredentials =
     draft.platform === "ibkr"
       ? credentialDraft.sessionToken.trim() !== ""
-      : draft.platform === "wallet"
-      ? credentialDraft.apiKey.trim() !== ""
-      : credentialDraft.apiKey.trim() !== "" && credentialDraft.apiSecret.trim() !== "" && (draft.platform !== "okx" || credentialDraft.passphrase.trim() !== "");
+      : draft.platform === "bitcoin" || (draft.platform === "wallet" && draft.network === "bitcoin")
+        ? false
+        : draft.platform === "wallet"
+          ? credentialDraft.apiKey.trim() !== ""
+          : credentialDraft.apiKey.trim() !== "" && credentialDraft.apiSecret.trim() !== "" && (draft.platform !== "okx" || credentialDraft.passphrase.trim() !== "");
 
   function updatePlatform(nextPlatform: AutoPortfolioPlatform) {
     setDraft((current) => ({
@@ -461,13 +478,32 @@ function ConnectionEditor({
           </label>
           {platform.metadataFields?.includes("publicAddress") ? (
             <label className="text-sm text-zinc-400">
-              {draft.platform === "ibkr" ? "IBKR Account ID" : "Wallet Address"}
-              <input
-                value={draft.publicAddress ?? ""}
-                onChange={(event) => setDraft((current) => ({ ...current, publicAddress: event.target.value }))}
-                className={formInputClass}
-                placeholder={draft.platform === "ibkr" ? "U20334846" : "0x..."}
-              />
+              {draft.platform === "ibkr"
+                ? "IBKR Account ID"
+                : isBitcoinMode
+                  ? "Bitcoin Address (1 atau beberapa, pisahkan koma / baris baru)"
+                  : "Wallet Address"}
+              {isBitcoinMode ? (
+                <>
+                  <textarea
+                    rows={3}
+                    value={draft.publicAddress ?? ""}
+                    onChange={(event) => setDraft((current) => ({ ...current, publicAddress: event.target.value }))}
+                    className={formInputClass + " font-mono text-xs"}
+                    placeholder={"bc1q...\n1A1zP1...\n3J98t1..."}
+                  />
+                  <span className="mt-1.5 block text-xs text-zinc-500">
+                    Mendukung address Legacy (<code>1...</code>), P2SH (<code>3...</code>), dan SegWit/Taproot (<code>bc1...</code>) via Mempool.space & Blockstream (gratis, tanpa API key).
+                  </span>
+                </>
+              ) : (
+                <input
+                  value={draft.publicAddress ?? ""}
+                  onChange={(event) => setDraft((current) => ({ ...current, publicAddress: event.target.value }))}
+                  className={formInputClass}
+                  placeholder={draft.platform === "ibkr" ? "U20334846" : "0x..."}
+                />
+              )}
             </label>
           ) : null}
           {platform.metadataFields?.includes("network") ? (
@@ -493,7 +529,7 @@ function ConnectionEditor({
               />
             </label>
           ) : null}
-          {platform.fields.map((field) => (
+          {(!isBitcoinMode ? platform.fields : []).map((field) => (
             <label key={field} className="text-sm text-zinc-400">
               {credentialLabel(field)}
               <input

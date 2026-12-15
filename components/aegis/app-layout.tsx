@@ -22,7 +22,9 @@ import {
   CloudOff,
   CloudAlert,
   Loader2,
-  Sparkles
+  Moon,
+  Sparkles,
+  Sun
 } from "lucide-react";
 import { firebaseAuth } from "@/lib/firebase";
 import { usePortfolioContext } from "@/context/portfolio-context";
@@ -132,7 +134,7 @@ function renderSyncBadgeMobile(status: string) {
 }
 
 export function AppLayout({ children }: { children: React.ReactNode }) {
-  const { user, loading, syncStatus, privacyMode, togglePrivacyMode } = usePortfolioContext();
+  const { user, loading, syncStatus, privacyMode, togglePrivacyMode, theme, toggleTheme } = usePortfolioContext();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const pathname = usePathname();
   const isPublicSimulator = pathname === "/simulator" || pathname?.startsWith("/simulator/");
@@ -142,7 +144,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
 
   if (loading) {
     return (
-      <main className="flex min-h-screen items-center justify-center bg-[#0a0a0a] text-sm text-amber-100">
+      <main className="flex min-h-screen items-center justify-center bg-[var(--background)] text-sm text-amber-100">
         <div className="glass-panel rounded-lg px-5 py-4">Checking session...</div>
       </main>
     );
@@ -151,13 +153,13 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   if (!user) {
     if (isPublicRoute) {
       return (
-        <main className="flex min-h-screen flex-col bg-[#0a0a0a] text-zinc-100">
+        <main className="flex min-h-screen flex-col text-[var(--foreground)]">
           <header className="sticky top-0 z-50 border-b border-white/10 bg-black/25 backdrop-blur-xl">
             <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
               <div className="flex h-16 items-center justify-between">
                 <div className="flex items-center gap-3">
                   <Link href="/" className="group flex shrink-0 items-center gap-2">
-                    <span className="bg-gradient-to-r from-amber-100 via-amber-400 to-amber-600 bg-clip-text text-xl font-semibold tracking-tight text-transparent drop-shadow-[0_0_20px_rgba(251,191,36,0.3)] sm:text-2xl">
+                    <span className="aegis-brand-text text-xl font-semibold tracking-tight sm:text-2xl">
                       Aegis
                     </span>
                   </Link>
@@ -194,6 +196,15 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                       <span>Roadmap</span>
                     </Link>
                   )}
+                  <button
+                    type="button"
+                    onClick={toggleTheme}
+                    aria-label={theme === "dark" ? "Aktifkan Light Mode" : "Aktifkan Dark Mode"}
+                    title={theme === "dark" ? "Light Mode" : "Dark Mode"}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-zinc-300 transition hover:border-amber-400/40 hover:text-white"
+                  >
+                    {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+                  </button>
                   <Link
                     href="/"
                     className="inline-flex items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3.5 py-1.5 text-xs font-semibold text-amber-200 shadow-[0_0_15px_rgba(251,191,36,0.15)] transition-all hover:border-amber-400/60 hover:bg-amber-400/20 hover:text-white"
@@ -243,13 +254,13 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   const isActive = (href: string) => pathname === href;
 
   return (
-    <main className="flex min-h-screen flex-col bg-[#0a0a0a] text-zinc-100">
+    <main className="flex min-h-screen flex-col text-[var(--foreground)]">
       <header className="sticky top-0 z-50 border-b border-white/10 bg-black/25 backdrop-blur-xl">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="flex h-16 justify-between">
             <div className="flex min-w-0 items-center gap-3 lg:gap-5 xl:gap-8">
               <Link href="/dashboard" className="group flex shrink-0 items-center gap-2">
-                <span className="bg-gradient-to-r from-amber-100 via-amber-400 to-amber-600 bg-clip-text text-xl font-semibold tracking-tight text-transparent drop-shadow-[0_0_20px_rgba(251,191,36,0.3)] sm:text-2xl">
+                <span className="aegis-brand-text text-xl font-semibold tracking-tight sm:text-2xl">
                   Aegis
                 </span>
               </Link>
@@ -269,7 +280,16 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
               </nav>
             </div>
 
-            <div className="hidden items-center gap-3 lg:flex">
+            <div className="hidden items-center gap-2.5 lg:flex">
+              <button
+                type="button"
+                onClick={toggleTheme}
+                aria-label={theme === "dark" ? "Aktifkan Light Mode" : "Aktifkan Dark Mode"}
+                title={theme === "dark" ? "Ganti ke Light Mode" : "Ganti ke Dark Mode"}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-zinc-400 transition hover:border-amber-500/30 hover:text-white"
+              >
+                {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+              </button>
               <button
                 type="button"
                 onClick={togglePrivacyMode}
@@ -295,7 +315,16 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
               </button>
             </div>
 
-            <div className="flex items-center gap-3 lg:hidden">
+            <div className="flex items-center gap-2 lg:hidden">
+              <button
+                type="button"
+                onClick={toggleTheme}
+                aria-label={theme === "dark" ? "Aktifkan Light Mode" : "Aktifkan Dark Mode"}
+                title={theme === "dark" ? "Light Mode" : "Dark Mode"}
+                className="rounded-lg p-2 text-zinc-400 transition hover:bg-white/5 hover:text-white"
+              >
+                {theme === "dark" ? <Sun size={19} /> : <Moon size={19} />}
+              </button>
               <button
                 type="button"
                 onClick={togglePrivacyMode}

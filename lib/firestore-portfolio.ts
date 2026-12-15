@@ -1,10 +1,12 @@
 import {
   collection,
+  deleteDoc,
   doc,
   DocumentReference,
   FieldValue,
   getDoc,
   getDocs,
+  limit,
   orderBy,
   query,
   serverTimestamp,
@@ -42,6 +44,7 @@ const INCOME_SOURCES_COLLECTION = "aegis_income_sources";
 const EXPENSE_CATEGORIES_COLLECTION = "aegis_expense_categories";
 const CASHFLOW_RECORDS_COLLECTION = "aegis_cashflow_records";
 const SHARE_TOKENS_COLLECTION = "aegis_share_tokens";
+const BACKUPS_COLLECTION = "aegis_backups";
 
 const masterCollections: Record<string, string> = {
   assets: "aegis_assets",
@@ -54,7 +57,7 @@ const masterCollections: Record<string, string> = {
   liquidities: "aegis_liquidities",
 };
 
-const holdingSources = new Set(["manual", "binance", "okx", "mexc", "ibkr", "wallet", "etoro"]);
+const holdingSources = new Set(["manual", "binance", "okx", "mexc", "ibkr", "wallet", "bitcoin", "etoro"]);
 
 function userDoc(userId: string) {
   return doc(firebaseDb, USER_COLLECTION, userId);
@@ -152,7 +155,7 @@ function connectionFromDoc(id: string, data: DocumentData): AutoPortfolioConnect
   const status = String(data.status ?? "pending");
   return {
     id,
-    platform: platform === "okx" || platform === "mexc" || platform === "ibkr" || platform === "wallet" || platform === "etoro" ? platform : "binance",
+    platform: platform === "okx" || platform === "mexc" || platform === "ibkr" || platform === "wallet" || platform === "bitcoin" || platform === "etoro" ? platform : "binance",
     label: String(data.label ?? ""),
     status: status === "active" || status === "error" ? status : "pending",
     isVerified: Boolean(data.isVerified ?? false),
@@ -171,7 +174,7 @@ function autoAssetFromDoc(id: string, data: DocumentData): AutoPortfolioAsset {
   return {
     id,
     connectionId: String(data.connectionId ?? ""),
-    platform: platform === "okx" || platform === "mexc" || platform === "ibkr" || platform === "wallet" || platform === "etoro" ? platform : "binance",
+    platform: platform === "okx" || platform === "mexc" || platform === "ibkr" || platform === "wallet" || platform === "bitcoin" || platform === "etoro" ? platform : "binance",
     assetType: String(data.assetType ?? "spot"),
     symbol: String(data.symbol ?? "").toUpperCase(),
     name: String(data.name ?? ""),
@@ -253,6 +256,7 @@ export async function loadPortfolioFromFirestore(userId: string, fallbackUid?: s
     
     data.settings = {
       ...data.settings,
+      theme: settings.theme === "light" || settings.theme === "dark" ? settings.theme : undefined,
       priceServices: {
         ...data.settings.priceServices,
         alphaVantageApiKey: String(priceServices.alphaVantageApiKey ?? data.settings.priceServices.alphaVantageApiKey),
@@ -260,6 +264,7 @@ export async function loadPortfolioFromFirestore(userId: string, fallbackUid?: s
         metalsDevApiKey: String(priceServices.metalsDevApiKey ?? data.settings.priceServices.metalsDevApiKey),
         coinGeckoApiKey: String(priceServices.coinGeckoApiKey ?? data.settings.priceServices.coinGeckoApiKey),
         coinMarketCapApiKey: String(priceServices.coinMarketCapApiKey ?? data.settings.priceServices.coinMarketCapApiKey),
+        twelveDataApiKey: String(priceServices.twelveDataApiKey ?? data.settings.priceServices.twelveDataApiKey),
         marketTileSymbols: Array.isArray(priceServices.marketTileSymbols)
           ? priceServices.marketTileSymbols.map(String)
           : data.settings.priceServices.marketTileSymbols,
@@ -298,6 +303,7 @@ export async function loadPortfolioFromFirestore(userId: string, fallbackUid?: s
       data.settings.priceServices.metalsDevApiKey === "[SECURE]" ||
       data.settings.priceServices.coinGeckoApiKey === "[SECURE]" ||
       data.settings.priceServices.coinMarketCapApiKey === "[SECURE]" ||
+      data.settings.priceServices.twelveDataApiKey === "[SECURE]" ||
       data.settings.ai.apiKey === "[SECURE]"
     ) {
       try {
@@ -308,6 +314,7 @@ export async function loadPortfolioFromFirestore(userId: string, fallbackUid?: s
           if (secure.metalsDevApiKey) data.settings.priceServices.metalsDevApiKey = secure.metalsDevApiKey;
           if (secure.coinGeckoApiKey) data.settings.priceServices.coinGeckoApiKey = secure.coinGeckoApiKey;
           if (secure.coinMarketCapApiKey) data.settings.priceServices.coinMarketCapApiKey = secure.coinMarketCapApiKey;
+          if (secure.twelveDataApiKey) data.settings.priceServices.twelveDataApiKey = secure.twelveDataApiKey;
         }
         const aiSecure = await getSecureCredentials("ai_service", "main");
         if (aiSecure?.apiKey) data.settings.ai.apiKey = aiSecure.apiKey;
@@ -395,6 +402,8 @@ export async function loadPortfolioFromFirestore(userId: string, fallbackUid?: s
       createdAt: String(token.createdAt ?? ""),
       expiresAt: token.expiresAt ? String(token.expiresAt) : undefined,
       active: Boolean(token.active ?? true),
+      hideValues: Boolean(token.hideValues ?? false),
+      lastPublishedAt: token.lastPublishedAt ? String(token.lastPublishedAt) : undefined,
     };
   });
 
@@ -411,6 +420,7 @@ function priceCredsPayload(settings: PortfolioData["settings"]["priceServices"])
     metalsDevApiKey: settings.metalsDevApiKey,
     coinGeckoApiKey: settings.coinGeckoApiKey,
     coinMarketCapApiKey: settings.coinMarketCapApiKey,
+    twelveDataApiKey: settings.twelveDataApiKey,
   };
 }
 
@@ -455,6 +465,7 @@ function prepareProfilePayload(userId: string, normalizedData: PortfolioData) {
       metalsDevApiKey: "[SECURE]",
       coinGeckoApiKey: "[SECURE]",
       coinMarketCapApiKey: "[SECURE]",
+      twelveDataApiKey: normalizedData.settings.priceServices.twelveDataApiKey ? "[SECURE]" : "",
     },
     ai: {
       ...normalizedData.settings.ai,
@@ -848,7 +859,7 @@ export async function deleteAllUserData(userId: string) {
     }),
   );
 
-  // Delete auto portfolio, cashflow, share tokens
+  // Delete auto portfolio, cashflow, share tokens, backups
   for (const collectionName of [
     AUTO_CONNECTIONS_COLLECTION,
     AUTO_ASSETS_COLLECTION,
@@ -856,6 +867,7 @@ export async function deleteAllUserData(userId: string) {
     EXPENSE_CATEGORIES_COLLECTION,
     CASHFLOW_RECORDS_COLLECTION,
     SHARE_TOKENS_COLLECTION,
+    BACKUPS_COLLECTION,
   ]) {
     const snap = await getDocs(userCollection(userId, collectionName));
     snap.docs.forEach((item) => {
@@ -864,6 +876,125 @@ export async function deleteAllUserData(userId: string) {
   }
 
   await commitBatches(writeOps);
+}
+
+export type CloudBackupMeta = {
+  id: string;
+  label: string;
+  reason: string;
+  createdAt: string;
+  summary: {
+    holdings: number;
+    snapshots: number;
+    cashflowRecords: number;
+    masterAssets: number;
+  };
+};
+
+function sanitizePortfolioForCloudBackup(data: PortfolioData): PortfolioData {
+  const normalized = normalizePortfolioData(data);
+  return {
+    ...normalized,
+    settings: {
+      ...normalized.settings,
+      priceServices: {
+        ...normalized.settings.priceServices,
+        alphaVantageApiKey: "",
+        finnhubApiKey: "",
+        metalsDevApiKey: "",
+        coinGeckoApiKey: "",
+        coinMarketCapApiKey: "",
+        twelveDataApiKey: "",
+      },
+      ai: {
+        ...normalized.settings.ai,
+        apiKey: "",
+      },
+      mcp: {
+        enabled: normalized.settings.mcp?.enabled ?? true,
+        apiKey: "",
+      },
+    },
+  };
+}
+
+export async function createCloudBackup(
+  userId: string,
+  data: PortfolioData,
+  label: string,
+  reason = "manual",
+): Promise<CloudBackupMeta> {
+  const sanitized = sanitizePortfolioForCloudBackup(data);
+  const createdAt = new Date().toISOString();
+  const id = `backup_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const summary = {
+    holdings: sanitized.holdings.length,
+    snapshots: sanitized.snapshots.length,
+    cashflowRecords: sanitized.cashflow.records.length,
+    masterAssets: (sanitized.masters.assets ?? []).length,
+  };
+
+  await setDoc(userDocument(userId, BACKUPS_COLLECTION, id), {
+    id,
+    label: label.trim() || "Manual Backup",
+    reason,
+    createdAt,
+    summary,
+    payloadJson: JSON.stringify(sanitized),
+  });
+
+  // Prune to keep latest 15 backups
+  try {
+    const existing = await getDocs(
+      query(userCollection(userId, BACKUPS_COLLECTION), orderBy("createdAt", "desc"), limit(40)),
+    );
+    if (existing.docs.length > 15) {
+      const toDelete = existing.docs.slice(15);
+      await Promise.all(toDelete.map((d) => deleteDoc(d.ref)));
+    }
+  } catch {
+    // Non-critical prune error
+  }
+
+  return { id, label: label.trim() || "Manual Backup", reason, createdAt, summary };
+}
+
+export async function listCloudBackups(userId: string): Promise<CloudBackupMeta[]> {
+  const snap = await getDocs(
+    query(userCollection(userId, BACKUPS_COLLECTION), orderBy("createdAt", "desc"), limit(20)),
+  );
+  return snap.docs.map((docSnap) => {
+    const d = docSnap.data();
+    return {
+      id: docSnap.id,
+      label: String(d.label ?? "Backup"),
+      reason: String(d.reason ?? "manual"),
+      createdAt: String(d.createdAt ?? ""),
+      summary: {
+        holdings: Number(d.summary?.holdings ?? 0),
+        snapshots: Number(d.summary?.snapshots ?? 0),
+        cashflowRecords: Number(d.summary?.cashflowRecords ?? 0),
+        masterAssets: Number(d.summary?.masterAssets ?? 0),
+      },
+    };
+  });
+}
+
+export async function loadCloudBackup(userId: string, backupId: string): Promise<PortfolioData | null> {
+  const snap = await getDoc(userDocument(userId, BACKUPS_COLLECTION, backupId));
+  if (!snap.exists()) return null;
+  const d = snap.data();
+  if (typeof d.payloadJson === "string") {
+    return normalizePortfolioData(JSON.parse(d.payloadJson) as PortfolioData);
+  }
+  if (d.payload && typeof d.payload === "object") {
+    return normalizePortfolioData(d.payload as PortfolioData);
+  }
+  return null;
+}
+
+export async function deleteCloudBackup(userId: string, backupId: string): Promise<void> {
+  await deleteDoc(userDocument(userId, BACKUPS_COLLECTION, backupId));
 }
 
 export function clearLocalStorageForUser(userId: string) {

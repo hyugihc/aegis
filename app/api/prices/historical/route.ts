@@ -5,7 +5,17 @@ const FINNHUB_BASE_URL = "https://finnhub.io/api/v1";
 const METALS_DEV_BASE_URL = "https://api.metals.dev/v1/timeseries";
 const TROY_OUNCE_GRAMS = 31.1034768;
 
-type PriceSource = "fiat" | "coingecko" | "alpha_vantage" | "finnhub" | "metals_dev" | "yahoo_finance";
+type PriceSource =
+  | "fiat"
+  | "fiat_fx"
+  | "manual"
+  | "coingecko"
+  | "binance_public"
+  | "twelve_data"
+  | "alpha_vantage"
+  | "finnhub"
+  | "metals_dev"
+  | "yahoo_finance";
 
 type PriceRequestHolding = {
   id?: unknown;
@@ -112,19 +122,86 @@ function coinGeckoId(symbol: string, holding?: PriceRequestHolding) {
     .replace(/^-|-$/g, "");
 }
 
+const fiatAliasMap: Record<string, string> = {
+  idr: "IDR",
+  rupiah: "IDR",
+  rp: "IDR",
+  cashidr: "IDR",
+  idrcash: "IDR",
+  usd: "USD",
+  usdollar: "USD",
+  dollar: "USD",
+  dolar: "USD",
+  dolaras: "USD",
+  usdcash: "USD",
+  cashusd: "USD",
+  eur: "EUR",
+  euro: "EUR",
+  sgd: "SGD",
+  singaporedollar: "SGD",
+  sgdcash: "SGD",
+  gbp: "GBP",
+  pound: "GBP",
+  jpy: "JPY",
+  yen: "JPY",
+  aud: "AUD",
+  myr: "MYR",
+  chf: "CHF",
+  cny: "CNY",
+  hkd: "HKD",
+  cad: "CAD",
+  nzd: "NZD",
+  krw: "KRW",
+  thb: "THB",
+};
+
+function normalizeFiatCode(raw?: unknown): string | null {
+  const clean = String(raw ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z]/g, "");
+  return clean ? fiatAliasMap[clean] ?? null : null;
+}
+
+function resolveFiatTarget(holding: PriceRequestHolding & { symbol: string }): string | null {
+  const source = String(holding.priceSource ?? "auto");
+  if (source === "fiat_fx") {
+    return (
+      normalizeFiatCode(holding.priceTicker) ??
+      normalizeFiatCode(holding.symbol) ??
+      normalizeFiatCode(holding.asset) ??
+      (String(holding.priceTicker || holding.symbol).trim().toUpperCase().slice(0, 3) || null)
+    );
+  }
+  if (source === "auto" || source === "") {
+    return (
+      normalizeFiatCode(holding.priceTicker) ??
+      normalizeFiatCode(holding.symbol) ??
+      normalizeFiatCode(holding.asset)
+    );
+  }
+  return null;
+}
+
 function shouldSkipCoinGecko(symbol: string, holding?: PriceRequestHolding) {
   const cleanSymbol = symbol.trim().toLowerCase();
   if (cleanSymbol === "vwra" || cleanSymbol === "vwra.l") return true;
 
-  if (String(holding?.priceSource ?? "") === "coingecko") return false;
+  const source = String(holding?.priceSource ?? "");
+  if (source === "coingecko") return false;
   if (
-    String(holding?.priceSource ?? "") === "alpha_vantage" ||
-    String(holding?.priceSource ?? "") === "finnhub" ||
-    String(holding?.priceSource ?? "") === "metals_dev" ||
-    String(holding?.priceSource ?? "") === "yahoo_finance"
+    source === "manual" ||
+    source === "fiat_fx" ||
+    source === "binance_public" ||
+    source === "twelve_data" ||
+    source === "alpha_vantage" ||
+    source === "finnhub" ||
+    source === "metals_dev" ||
+    source === "yahoo_finance"
   ) {
     return true;
   }
+  if (holding && resolveFiatTarget({ ...holding, symbol })) return true;
   const haystack = `${symbol} ${holding?.asset ?? ""} ${holding?.assetType ?? ""} ${holding?.investmentType ?? ""} ${holding?.assetMedium ?? ""}`.toLowerCase();
   return haystack.includes("cash") || haystack.includes("rupiah") || symbol.toUpperCase() === "IDR";
 }
@@ -251,10 +328,79 @@ async function yahooHistoricalPrice(symbol: string, iso: string) {
   return row ? { price: row.close, pricedAt: row.date, currency } : null;
 }
 
-async function usdToIdrRate(iso: string, apiKey: string) {
-  const yahooRate = await yahooHistoricalPrice("IDR=X", iso).catch(() => null);
+async function frankfurterHistoricalFx(currency: string, iso: string) {
+  const code = currency.trim().toUpperCase();
+  if (code === "IDR") return 1;
+  const url = `https://api.frankfurter.dev/v1/${encodeURIComponent(iso)}?base=${encodeURIComponent(code)}&symbols=IDR`;
+  const response = await fetch(url, { cache: "no-store" });
+  if (!response.ok) return null;
+  const payload = (await response.json()) as { rates?: Record<string, number> };
+  const rate = Number(payload.rates?.IDR);
+  return Number.isFinite(rate) && rate > 0 ? rate : null;
+}
+
+async function fiatHistoricalRateToIdr(currency: string, iso: string, alphaKey: string) {
+  const code = currency.trim().toUpperCase();
+  if (code === "IDR") return 1;
+  const frankfurter = await frankfurterHistoricalFx(code, iso).catch(() => null);
+  if (frankfurter) return frankfurter;
+  const pair = code === "USD" ? "IDR=X" : `${code}IDR=X`;
+  const yahooRate = await yahooHistoricalPrice(pair, iso).catch(() => null);
   if (yahooRate?.price) return yahooRate.price;
-  return alphaUsdToIdrRate(iso, apiKey).catch(() => null);
+  if (code === "USD") return alphaUsdToIdrRate(iso, alphaKey).catch(() => null);
+  return null;
+}
+
+async function usdToIdrRate(iso: string, apiKey: string) {
+  return fiatHistoricalRateToIdr("USD", iso, apiKey);
+}
+
+async function binanceHistoricalPrice(symbol: string, holding: PriceRequestHolding, iso: string, usdRate: number) {
+  const rawTicker = String(holding.priceTicker ?? "").trim().toUpperCase() || symbol.toUpperCase();
+  const cleanTicker = rawTicker.replace(/USDT$/i, "").replace(/^LD/, "");
+  if (cleanTicker === "USDT" || cleanTicker === "USDC" || cleanTicker === "FDUSD") {
+    return { price: usdRate, sourceTicker: `${cleanTicker}/IDR`, pricedAt: iso };
+  }
+  const pair = `${cleanTicker}USDT`;
+  const start = new Date(`${iso}T00:00:00Z`).getTime();
+  const end = start + 2 * 86_400_000;
+  const url = `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(pair)}&interval=1d&startTime=${start - 3 * 86_400_000}&endTime=${end}&limit=5`;
+  const response = await fetch(url, { cache: "no-store" });
+  if (!response.ok) return null;
+  const rows = (await response.json()) as Array<[number, string, string, string, string]>;
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const match = rows
+    .map((r) => ({ date: new Date(r[0]).toISOString().slice(0, 10), close: Number(r[4]) }))
+    .filter((r) => r.date <= iso && Number.isFinite(r.close) && r.close > 0)
+    .sort((a, b) => b.date.localeCompare(a.date))[0];
+  if (!match) return null;
+  const idrPrice = match.close * usdRate;
+  const id = coinGeckoId(symbol, holding);
+  return {
+    price: convertCoinGeckoPrice(idrPrice, holding, id),
+    sourceTicker: pair,
+    pricedAt: match.date,
+  };
+}
+
+async function twelveDataHistoricalPrice(symbol: string, holding: PriceRequestHolding, iso: string, apiKey: string, usdRate: number) {
+  if (!apiKey) return null;
+  const ticker = String(holding.priceTicker ?? "").trim().toUpperCase() || symbol.toUpperCase();
+  const url = `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(ticker)}&interval=1day&end_date=${encodeURIComponent(iso)}&outputsize=5&apikey=${encodeURIComponent(apiKey)}`;
+  const response = await fetch(url, { cache: "no-store" });
+  if (!response.ok) return null;
+  const payload = (await response.json()) as {
+    status?: string;
+    meta?: { currency?: string };
+    values?: Array<{ datetime?: string; close?: string }>;
+  };
+  if (payload.status === "error" || !Array.isArray(payload.values) || payload.values.length === 0) return null;
+  const row = payload.values.find((v) => v.datetime && Number(v.close) > 0);
+  if (!row) return null;
+  const close = Number(row.close);
+  const cur = String(payload.meta?.currency ?? "USD").toUpperCase();
+  const price = cur === "IDR" ? close : close * usdRate;
+  return { price, sourceTicker: ticker, pricedAt: String(row.datetime).slice(0, 10) };
 }
 
 async function coinGeckoHistoricalPrice(symbol: string, holding: PriceRequestHolding & { symbol: string }, iso: string) {
@@ -338,6 +484,7 @@ export async function POST(request: Request) {
       alphaVantageApiKey?: unknown;
       finnhubApiKey?: unknown;
       metalsDevApiKey?: unknown;
+      twelveDataApiKey?: unknown;
     };
     const date = String(body.date ?? "").slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
@@ -350,6 +497,7 @@ export async function POST(request: Request) {
     const alphaKey = String(body.alphaVantageApiKey ?? "").trim() || DEFAULT_ALPHA_VANTAGE_API_KEY;
     const finnhubKey = String(body.finnhubApiKey ?? "").trim() || DEFAULT_FINNHUB_API_KEY;
     const metalsKey = String(body.metalsDevApiKey ?? "").trim() || DEFAULT_METALS_DEV_API_KEY;
+    const twelveDataKey = String(body.twelveDataApiKey ?? "").trim();
     const result: PriceResult = {
       prices: {},
       sources: {},
@@ -364,7 +512,13 @@ export async function POST(request: Request) {
 
     for (const holding of holdings) {
       const symbol = holding.symbol;
-      if (symbol === "IDR") {
+      const source = String(holding.priceSource ?? "");
+      if (source === "manual") {
+        continue;
+      }
+
+      const fiatCode = resolveFiatTarget(holding);
+      if (fiatCode === "IDR") {
         result.prices[symbol] = 1;
         result.sources[symbol] = "fiat";
         result.sourceTickers[symbol] = "IDR";
@@ -377,17 +531,21 @@ export async function POST(request: Request) {
         continue;
       }
 
-      if ((symbol === "USDT" || symbol === "USD") && rate) {
-        result.prices[symbol] = rate;
-        result.sources[symbol] = "fiat";
-        result.sourceTickers[symbol] = "USD/IDR";
-        result.pricedAt[symbol] = date;
-        const id = holdingId(holding);
-        result.holdingPrices[id] = rate;
-        result.holdingSources[id] = "fiat";
-        result.holdingSourceTickers[id] = "USD/IDR";
-        result.holdingPricedAt[id] = date;
-        continue;
+      if (fiatCode) {
+        const fxRate = fiatCode === "USD" && rate ? rate : await fiatHistoricalRateToIdr(fiatCode, date, alphaKey).catch(() => null);
+        if (fxRate) {
+          const src: PriceSource = source === "fiat_fx" ? "fiat_fx" : "fiat";
+          result.prices[symbol] = fxRate;
+          result.sources[symbol] = src;
+          result.sourceTickers[symbol] = `${fiatCode}/IDR`;
+          result.pricedAt[symbol] = date;
+          const id = holdingId(holding);
+          result.holdingPrices[id] = fxRate;
+          result.holdingSources[id] = src;
+          result.holdingSourceTickers[id] = `${fiatCode}/IDR`;
+          result.holdingPricedAt[id] = date;
+          continue;
+        }
       }
 
       const cacheKey = historicalCacheKey(holding, date);
@@ -405,7 +563,6 @@ export async function POST(request: Request) {
         continue;
       }
 
-      const source = String(holding.priceSource ?? "");
       let priceResult: { price: number; sourceTicker: string; pricedAt: string; source?: PriceSource } | null = null;
 
       if (source === "metals_dev") {
@@ -414,10 +571,27 @@ export async function POST(request: Request) {
         );
       }
 
+      if (!priceResult && source === "binance_public" && rate) {
+        priceResult = await binanceHistoricalPrice(symbol, holding, date, rate).then((value) =>
+          value ? { ...value, source: "binance_public" as const } : null,
+        );
+      }
+
+      if (!priceResult && source === "twelve_data" && rate && twelveDataKey) {
+        priceResult = await twelveDataHistoricalPrice(symbol, holding, date, twelveDataKey, rate).then((value) =>
+          value ? { ...value, source: "twelve_data" as const } : null,
+        );
+      }
+
       if (!priceResult && source !== "metals_dev" && !shouldSkipCoinGecko(symbol, holding)) {
         priceResult = await coinGeckoHistoricalPrice(symbol, holding, date).then((value) =>
           value ? { ...value, source: "coingecko" as const } : null,
         );
+        if (!priceResult && rate) {
+          priceResult = await binanceHistoricalPrice(symbol, holding, date, rate).then((value) =>
+            value ? { ...value, source: "binance_public" as const } : null,
+          );
+        }
       }
 
       if (!priceResult && rate) {

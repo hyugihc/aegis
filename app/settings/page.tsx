@@ -1,9 +1,41 @@
 "use client";
 
+import { Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 import { usePortfolioContext } from "@/context/portfolio-context";
-import { SettingsPage } from "@/components/aegis/settings-page";
+import { SettingsPage, type SettingsTab } from "@/components/aegis/settings-page";
+
+const validTabs = new Set<SettingsTab>([
+  "general",
+  "masters",
+  "backup",
+  "prices",
+  "ai",
+  "mcp",
+  "share",
+  "account",
+]);
+
+function SettingsContent() {
+  const { data, setData, user } = usePortfolioContext();
+  const searchParams = useSearchParams();
+  const rawTab = searchParams.get("tab") as SettingsTab | null;
+  const initialTab = rawTab && validTabs.has(rawTab) ? rawTab : "general";
+
+  return (
+    <SettingsPage
+      data={data}
+      onChange={setData}
+      userId={user?.email || user?.uid}
+      initialTab={initialTab}
+    />
+  );
+}
 
 export default function SettingsRoute() {
-  const { data, setData, user } = usePortfolioContext();
-  return <SettingsPage data={data} onChange={setData} userId={user?.email || user?.uid} />;
+  return (
+    <Suspense fallback={<div className="p-6 text-sm text-zinc-400">Loading settings...</div>}>
+      <SettingsContent />
+    </Suspense>
+  );
 }

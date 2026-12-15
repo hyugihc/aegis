@@ -31,5 +31,11 @@ service cloud.firestore {
       allow read: if signedIn();
       allow write: if false;
     }
+
+    match /aegis_public_shares/{token} {
+      allow read: if true;
+      allow create, update: if signedIn() && (request.resource.data.ownerId == request.auth.uid || request.resource.data.ownerId == request.auth.token.email);
+      allow delete: if signedIn() && (resource.data.ownerId == request.auth.uid || resource.data.ownerId == request.auth.token.email);
+    }
   }
 }

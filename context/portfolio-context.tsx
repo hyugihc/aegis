@@ -19,6 +19,9 @@ type PortfolioContextType = {
   maskSensitiveText: (value?: string | number | null) => string;
   formatSensitiveCurrency: (value: number) => string;
   formatSensitiveNumber: (value: number) => string;
+  theme: "dark" | "light";
+  setTheme: (next: "dark" | "light") => void;
+  toggleTheme: () => void;
 };
 
 type WeeklySnapshotPrompt = {
@@ -27,6 +30,7 @@ type WeeklySnapshotPrompt = {
 };
 
 const PRIVACY_STORAGE_KEY = "aegis:privacy-mode";
+const THEME_STORAGE_KEY = "aegis:theme";
 const MASKED_VALUE = "****";
 
 const PortfolioContext = createContext<PortfolioContextType | undefined>(undefined);
@@ -36,6 +40,17 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   const portfolioKey = user?.email || user?.uid || "anonymous";
   const [data, setData, syncStatus] = usePortfolio(portfolioKey, user);
   const [privacyMode, setPrivacyModeState] = useState(false);
+  const [theme, setThemeState] = useState<"dark" | "light">(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
+        if (stored === "light" || stored === "dark") return stored;
+      } catch {
+        // Ignore storage error
+      }
+    }
+    return "dark";
+  });
   const [weeklySnapshotPrompt, setWeeklySnapshotPrompt] = useState<WeeklySnapshotPrompt | null>(null);
   const [weeklySnapshotStatus, setWeeklySnapshotStatus] = useState("");
   const [isWeeklySnapshotRunning, setIsWeeklySnapshotRunning] = useState(false);
@@ -47,6 +62,10 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     const timer = window.setTimeout(() => {
       try {
         setPrivacyModeState(window.localStorage.getItem(PRIVACY_STORAGE_KEY) === "true");
+        const storedTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
+        if (storedTheme === "light" || storedTheme === "dark") {
+          setThemeState(storedTheme);
+        }
       } catch {
         setPrivacyModeState(false);
       }
@@ -54,6 +73,53 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
 
     return () => window.clearTimeout(timer);
   }, []);
+
+  useEffect(() => {
+    if (data.settings.theme !== "light" && data.settings.theme !== "dark") return;
+    const nextTheme = data.settings.theme;
+    const timer = window.setTimeout(() => {
+      setThemeState(nextTheme);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [data.settings.theme]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const root = document.documentElement;
+    root.classList.remove("dark", "light");
+    root.classList.add(theme);
+    root.setAttribute("data-theme", theme);
+    document.body.classList.remove("dark", "light");
+    document.body.classList.add(theme);
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage error
+    }
+  }, [theme]);
+
+  function setTheme(next: "dark" | "light") {
+    setThemeState(next);
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage error
+    }
+    setData((current) => {
+      if (current.settings.theme === next) return current;
+      return {
+        ...current,
+        settings: {
+          ...current.settings,
+          theme: next,
+        },
+      };
+    });
+  }
+
+  function toggleTheme() {
+    setTheme(theme === "dark" ? "light" : "dark");
+  }
 
   function setPrivacyMode(next: boolean) {
     setPrivacyModeState(next);
@@ -178,7 +244,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <PortfolioContext.Provider value={{ data, setData, syncStatus, user, loading, privacyMode, setPrivacyMode, togglePrivacyMode, maskSensitiveText, formatSensitiveCurrency, formatSensitiveNumber }}>
+    <PortfolioContext.Provider value={{ data, setData, syncStatus, user, loading, privacyMode, setPrivacyMode, togglePrivacyMode, maskSensitiveText, formatSensitiveCurrency, formatSensitiveNumber, theme, setTheme, toggleTheme }}>
       {children}
       {weeklySnapshotPrompt ? (
         <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 px-4 backdrop-blur-sm">

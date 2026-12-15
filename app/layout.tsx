@@ -19,14 +19,33 @@ export const metadata: Metadata = {
   description: "Personal investment portfolio manager",
 };
 
+const themeInitScript = `
+try {
+  var t = localStorage.getItem("aegis:theme");
+  var root = document.documentElement;
+  if (t === "light") {
+    root.classList.remove("dark");
+    root.classList.add("light");
+    root.setAttribute("data-theme", "light");
+  } else {
+    root.classList.remove("light");
+    root.classList.add("dark");
+    root.setAttribute("data-theme", "dark");
+  }
+} catch (e) {}
+`;
+
 export default function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${geistSans.variable} ${geistMono.variable} h-full antialiased dark`}>
-      <body className="min-h-full flex flex-col bg-[#0a0a0a]">
+    <html lang="en" suppressHydrationWarning className={`${geistSans.variable} ${geistMono.variable} h-full antialiased dark`}>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
+      </head>
+      <body className="min-h-full flex flex-col bg-[var(--background)] text-[var(--foreground)]">
         <PortfolioProvider>
           <AppLayout>{children}</AppLayout>
         </PortfolioProvider>

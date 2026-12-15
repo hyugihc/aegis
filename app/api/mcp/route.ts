@@ -2,122 +2,19 @@ import { NextRequest, NextResponse } from "next/server";
 import { AEGIS_MCP_TOOLS, executeAegisTool } from "@/lib/mcp/tools";
 import { getAdminFirestore } from "@/lib/mcp/firebase-admin";
 import { getPortfolioForUser } from "@/lib/mcp/portfolio-service";
+import { mcpCorsHeaders, resolveMcpUserAndAuth } from "@/lib/mcp/auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-// Standard CORS headers for Claude Web and Remote MCP clients
-const corsHeaders: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key, X-User-Id, Last-Event-ID",
-  "Access-Control-Expose-Headers": "Content-Type, Authorization",
-};
+const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 export async function OPTIONS() {
-  return new NextResponse(null, {
-    status: 204,
-    headers: corsHeaders,
-  });
+  return new NextResponse(null, { status: 204, headers: mcpCorsHeaders });
 }
 
-async function resolveUserAndAuth(request: NextRequest): Promise<{ authenticated: boolean; userId: string; error?: string }> {
-  const authHeader = request.headers.get("authorization");
-  const bearerToken = authHeader?.match(/^Bearer\s+(.+)$/i)?.[1];
-  const xApiKey = request.headers.get("x-api-key");
-  const url = new URL(request.url);
-  const queryToken = url.searchParams.get("key") || url.searchParams.get("apiKey");
-  const queryUserId = url.searchParams.get("userId") || request.headers.get("x-user-id");
-
-  const providedToken = bearerToken || xApiKey || queryToken;
-  const configuredSecret = process.env.AEGIS_MCP_API_KEY;
-  const defaultUserId = process.env.AEGIS_DEFAULT_USER_ID;
-  const candidateUserId = queryUserId || defaultUserId;
-  const adminDb = getAdminFirestore();
-
-  // 1. If AEGIS_MCP_API_KEY is configured in Vercel environment variables
-  if (configuredSecret) {
-    if (!providedToken) {
-      return {
-        authenticated: false,
-        userId: "",
-        error: "Missing API key. Provide via 'Authorization: Bearer <key>', 'x-api-key', or '?key=<key>'.",
-      };
-    }
-    if (providedToken !== configuredSecret) {
-      return {
-        authenticated: false,
-        userId: "",
-        error: "Invalid API key provided.",
-      };
-    }
-    if (!candidateUserId) {
-      return {
-        authenticated: false,
-        userId: "",
-        error: "Authenticated successfully, but no userId provided. Add '?userId=<your_firebase_uid>' to the URL or set AEGIS_DEFAULT_USER_ID in Vercel.",
-      };
-    }
-    return { authenticated: true, userId: candidateUserId };
-  }
-
-  // 2. If token is provided and Admin Firestore is available, verify against user profiles
-  if (providedToken && adminDb) {
-    try {
-      if (candidateUserId) {
-        const snap = await adminDb.collection("users").doc(candidateUserId).collection("aegis_profile").doc("main").get();
-        if (snap.exists) {
-          const profileData = snap.data();
-          const userMcpKey = profileData?.settings?.mcp?.apiKey;
-          if (userMcpKey && userMcpKey === providedToken) {
-            return { authenticated: true, userId: candidateUserId };
-          }
-        }
-      }
-
-      // If no candidateUserId was provided or not yet matched, scan user profiles
-      const usersSnap = await adminDb.collection("users").limit(20).get();
-      for (const uDoc of usersSnap.docs) {
-        const profileSnap = await uDoc.ref.collection("aegis_profile").doc("main").get();
-        if (profileSnap.exists) {
-          const profileData = profileSnap.data();
-          const userMcpKey = profileData?.settings?.mcp?.apiKey;
-          if (userMcpKey && userMcpKey === providedToken) {
-            return { authenticated: true, userId: uDoc.id };
-          }
-        }
-      }
-
-      // If only 1 user exists in Firestore and token was provided, associate with that user
-      if (usersSnap.docs.length === 1) {
-        return { authenticated: true, userId: usersSnap.docs[0].id };
-      }
-    } catch (err) {
-      console.warn("[Aegis MCP] Firestore key validation error:", err);
-    }
-  }
-
-  // 3. If candidateUserId is provided along with providedToken
-  if (candidateUserId && providedToken) {
-    return {
-      authenticated: true,
-      userId: candidateUserId,
-    };
-  }
-
-  // 4. If candidateUserId is provided (e.g. personal portfolio link)
-  if (candidateUserId) {
-    return {
-      authenticated: true,
-      userId: candidateUserId,
-    };
-  }
-
-  return {
-    authenticated: false,
-    userId: "",
-    error: "Authentication required. Please include '?userId=<your_uid>' in the URL (copy directly from Aegis Settings -> Claude / MCP) or set AEGIS_DEFAULT_USER_ID and AEGIS_MCP_API_KEY in Vercel.",
-  };
+export async function DELETE() {
+  return new NextResponse(null, { status: 204, headers: mcpCorsHeaders });
 }
 
 // GET: Supports SSE transport negotiation & browser healthcheck
@@ -133,14 +30,13 @@ export async function GET(request: NextRequest) {
     const stream = new ReadableStream({
       start(controller) {
         const encoder = new TextEncoder();
-        // Emit the MCP endpoint event
         controller.enqueue(encoder.encode(`event: endpoint\ndata: ${postEndpoint}\n\n`));
       },
     });
 
     return new Response(stream, {
       headers: {
-        ...corsHeaders,
+        ...mcpCorsHeaders,
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache, no-transform",
         Connection: "keep-alive",
@@ -148,8 +44,7 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  // Regular browser inspection / health check response
-  const auth = await resolveUserAndAuth(request);
+  const auth = await resolveMcpUserAndAuth(request);
   const hasFirebaseAdmin = Boolean(getAdminFirestore());
 
   let snapshotDebug: { latestSnapshotDate?: string; snapshotsCount?: number } = {};
@@ -165,15 +60,17 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  const origin = request.url.split("/api/mcp")[0];
+
   return NextResponse.json(
     {
-      name: "Aegis Investment Portfolio MCP Server",
-      version: "1.0.0",
-      protocol: "Model Context Protocol (JSON-RPC 2.0)",
+      name: "Aegis Investment Portfolio MCP & OpenAPI Connector",
+      version: "2.0.0",
+      protocol: "Model Context Protocol (JSON-RPC 2.0) + OpenAPI 3.1 Actions",
       status: "online",
-      serverless: "Vercel Native",
       authStatus: {
         authenticated: auth.authenticated,
+        authError: auth.authenticated ? null : auth.error,
         activeUserId: auth.authenticated ? auth.userId : null,
         firebaseAdminConfigured: hasFirebaseAdmin,
         ...snapshotDebug,
@@ -182,22 +79,20 @@ export async function GET(request: NextRequest) {
         name: t.name,
         description: t.description,
       })),
-      usage: {
-        claudeWebUrl: request.url.split("?")[0],
-        supportedTransports: ["HTTP (Streamable / Direct JSON-RPC)", "Server-Sent Events (SSE)"],
-        headers: {
-          "Authorization": "Bearer <YOUR_AEGIS_MCP_API_KEY>",
-          "Content-Type": "application/json",
-        },
+      endpoints: {
+        mcpStreamableHttp: `${origin}/api/mcp`,
+        mcpSse: `${origin}/api/mcp?transport=sse`,
+        openApiSchema: `${origin}/api/mcp/openapi`,
+        restToolCall: `${origin}/api/mcp/call`,
       },
     },
-    { headers: corsHeaders },
+    { headers: mcpCorsHeaders },
   );
 }
 
-// POST: Main MCP JSON-RPC 2.0 handler
+// POST: Main MCP JSON-RPC 2.0 handler (Streamable HTTP for Claude, Gemini, ChatGPT)
 export async function POST(request: NextRequest) {
-  let body: any;
+  let body: unknown;
   try {
     body = await request.json();
   } catch {
@@ -207,29 +102,37 @@ export async function POST(request: NextRequest) {
         id: null,
         error: { code: -32700, message: "Parse error: Invalid JSON." },
       },
-      { status: 400, headers: corsHeaders },
+      { status: 400, headers: mcpCorsHeaders },
     );
   }
 
-  // Handle single request or batch requests
+  const sessionHeader =
+    request.headers.get("mcp-session-id") || `aegis_mcp_${Date.now().toString(36)}`;
+  const responseHeaders = {
+    ...mcpCorsHeaders,
+    "Mcp-Session-Id": sessionHeader,
+  };
+
   if (Array.isArray(body)) {
-    const responses = await Promise.all(body.map((req) => handleSingleRpcRequest(req, request)));
-    return NextResponse.json(responses, { headers: corsHeaders });
+    const responses = (
+      await Promise.all(body.map((req) => handleSingleRpcRequest((req ?? {}) as Record<string, unknown>, request)))
+    ).filter(Boolean);
+    return NextResponse.json(responses, { headers: responseHeaders });
   }
 
-  const response = await handleSingleRpcRequest(body, request);
+  const response = await handleSingleRpcRequest((body ?? {}) as Record<string, unknown>, request);
   if (!response) {
-    // For notifications (no id)
-    return new NextResponse(null, { status: 204, headers: corsHeaders });
+    return new NextResponse(null, { status: 202, headers: responseHeaders });
   }
 
-  return NextResponse.json(response, { headers: corsHeaders });
+  return NextResponse.json(response, { headers: responseHeaders });
 }
 
-async function handleSingleRpcRequest(rpc: any, request: NextRequest) {
-  const { id, method, params } = rpc || {};
+async function handleSingleRpcRequest(rpc: Record<string, unknown>, request: NextRequest) {
+  const id = rpc?.id as string | number | null | undefined;
+  const method = typeof rpc?.method === "string" ? rpc.method : undefined;
+  const params = (rpc?.params && typeof rpc.params === "object" ? rpc.params : {}) as Record<string, unknown>;
 
-  // If this is a notification (e.g. notifications/initialized), no response required
   if (method === "notifications/initialized" || method?.startsWith("notifications/")) {
     return null;
   }
@@ -239,11 +142,16 @@ async function handleSingleRpcRequest(rpc: any, request: NextRequest) {
   }
 
   if (method === "initialize") {
+    const requestedVersion = String(params?.protocolVersion ?? "");
+    const negotiatedVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requestedVersion)
+      ? requestedVersion
+      : "2025-03-26";
+
     return {
       jsonrpc: "2.0",
       id,
       result: {
-        protocolVersion: "2024-11-05",
+        protocolVersion: negotiatedVersion,
         capabilities: {
           tools: {
             listChanged: false,
@@ -251,8 +159,10 @@ async function handleSingleRpcRequest(rpc: any, request: NextRequest) {
         },
         serverInfo: {
           name: "aegis-mcp-server",
-          version: "1.0.0",
+          version: "2.0.0",
         },
+        instructions:
+          "You are connected to the user's Aegis Investment Portfolio. You can read summaries, holdings (including all variables like investmentType, riskFactor, label, liquidity, accountCategory), DSS rebalance, cashflow, snapshots, and Master Data. Always call aegis_create_backup before performing bulk edits on Master Data or Holdings, and use aegis_test_asset_price to verify price API mappings like fiat_fx/USD or yahoo_finance/VWRA.L.",
       },
     };
   }
@@ -268,7 +178,7 @@ async function handleSingleRpcRequest(rpc: any, request: NextRequest) {
   }
 
   if (method === "tools/call") {
-    const auth = await resolveUserAndAuth(request);
+    const auth = await resolveMcpUserAndAuth(request);
     if (!auth.authenticated) {
       return {
         jsonrpc: "2.0",
@@ -285,9 +195,9 @@ async function handleSingleRpcRequest(rpc: any, request: NextRequest) {
       };
     }
 
-    const toolName = params?.name;
-    const toolArgs = params?.arguments || {};
-    const targetUserId = toolArgs.userId || auth.userId;
+    const toolName = String(params?.name ?? "");
+    const toolArgs = (params?.arguments && typeof params.arguments === "object" ? params.arguments : {}) as Record<string, unknown>;
+    const targetUserId = String(toolArgs.userId || auth.userId);
 
     const execution = await executeAegisTool(toolName, toolArgs, targetUserId);
 

@@ -64,18 +64,31 @@ export type PriceUpdateResult = {
   metalsDevCount: number;
 };
 
+export type PriceSourceLabel =
+  | "fiat"
+  | "fiat_fx"
+  | "manual"
+  | "coingecko"
+  | "coinmarketcap"
+  | "binance_public"
+  | "twelve_data"
+  | "alpha_vantage"
+  | "finnhub"
+  | "metals_dev"
+  | "yahoo_finance";
+
 export type PriceUpdateDetail = {
-  source?: "fiat" | "coingecko" | "coinmarketcap" | "alpha_vantage" | "finnhub" | "metals_dev" | "yahoo_finance";
+  source?: PriceSourceLabel;
   sourceTicker?: string;
 };
 
 export type LivePricePayload = {
   prices?: Record<string, number>;
-  sources?: Record<string, "fiat" | "coingecko" | "coinmarketcap" | "alpha_vantage" | "finnhub" | "metals_dev" | "yahoo_finance">;
+  sources?: Record<string, PriceSourceLabel>;
   sourceTickers?: Record<string, string>;
   cachedAt?: Record<string, string>;
   holdingPrices?: Record<string, number>;
-  holdingSources?: Record<string, "fiat" | "coingecko" | "coinmarketcap" | "alpha_vantage" | "finnhub" | "metals_dev" | "yahoo_finance">;
+  holdingSources?: Record<string, PriceSourceLabel>;
   holdingSourceTickers?: Record<string, string>;
   holdingCachedAt?: Record<string, string>;
   usdIdrRate?: number;
@@ -83,11 +96,11 @@ export type LivePricePayload = {
 
 export type HistoricalPricePayload = {
   prices?: Record<string, number>;
-  sources?: Record<string, "fiat" | "coingecko" | "coinmarketcap" | "alpha_vantage" | "finnhub" | "metals_dev" | "yahoo_finance">;
+  sources?: Record<string, PriceSourceLabel>;
   sourceTickers?: Record<string, string>;
   pricedAt?: Record<string, string>;
   holdingPrices?: Record<string, number>;
-  holdingSources?: Record<string, "fiat" | "coingecko" | "coinmarketcap" | "alpha_vantage" | "finnhub" | "metals_dev" | "yahoo_finance">;
+  holdingSources?: Record<string, PriceSourceLabel>;
   holdingSourceTickers?: Record<string, string>;
   holdingPricedAt?: Record<string, string>;
 };
@@ -123,6 +136,7 @@ export async function fetchLatestPrices(data: PortfolioData, holdings: Holding[]
       metalsDevApiKey: data.settings.priceServices.metalsDevApiKey,
       coinGeckoApiKey: data.settings.priceServices.coinGeckoApiKey,
       coinMarketCapApiKey: data.settings.priceServices.coinMarketCapApiKey,
+      twelveDataApiKey: data.settings.priceServices.twelveDataApiKey,
     }),
   });
   if (!response.ok) {
@@ -161,7 +175,7 @@ export async function fetchLatestPrices(data: PortfolioData, holdings: Holding[]
 
 export async function fetchLiveSymbolPrices(
   symbols: string[],
-  apiKeys: { alphaVantageApiKey: string; finnhubApiKey?: string; metalsDevApiKey?: string; coinGeckoApiKey?: string; coinMarketCapApiKey?: string },
+  apiKeys: { alphaVantageApiKey: string; finnhubApiKey?: string; metalsDevApiKey?: string; coinGeckoApiKey?: string; coinMarketCapApiKey?: string; twelveDataApiKey?: string },
   holdings: Array<Holding & { priceSource?: string; priceTicker?: string; priceUnit?: string }> = [],
 ) {
   const response = await fetch("/api/prices/live", {
@@ -186,6 +200,7 @@ export async function fetchHistoricalPrices(data: PortfolioData, date: string, h
       alphaVantageApiKey: data.settings.priceServices.alphaVantageApiKey,
       finnhubApiKey: data.settings.priceServices.finnhubApiKey,
       metalsDevApiKey: data.settings.priceServices.metalsDevApiKey,
+      twelveDataApiKey: data.settings.priceServices.twelveDataApiKey,
     }),
   });
   if (!response.ok) {
@@ -218,9 +233,13 @@ export function displaySource(source?: string) {
   if (source === "finnhub") return "Finnhub";
   if (source === "coingecko") return "CoinGecko";
   if (source === "coinmarketcap") return "CoinMarketCap";
+  if (source === "binance_public") return "Binance Public";
+  if (source === "twelve_data") return "Twelve Data";
   if (source === "metals_dev") return "Metals.dev";
   if (source === "yahoo_finance") return "Yahoo Finance";
+  if (source === "fiat_fx") return "Fiat FX";
   if (source === "fiat") return "Fiat";
+  if (source === "manual") return "Manual";
   return "Pending";
 }
 

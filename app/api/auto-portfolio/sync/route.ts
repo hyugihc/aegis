@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { fetchIbkrGateway, IBKR_GATEWAY_BASE_URL, ibkrSessionCookieName } from "@/lib/ibkr-gateway";
 
-type Platform = "binance" | "okx" | "mexc" | "ibkr" | "wallet" | "etoro";
+type Platform = "binance" | "okx" | "mexc" | "ibkr" | "wallet" | "bitcoin" | "etoro";
 
 type SyncedAsset = {
   assetType: string;
@@ -54,6 +54,7 @@ const coinGeckoIds: Record<string, string> = {
   ARB: "arbitrum",
   AVAX: "avalanche-2",
   BNB: "binancecoin",
+  BTC: "bitcoin",
   ETH: "ethereum",
   FLUID: "fluid",
   MATIC: "matic-network",
@@ -154,10 +155,129 @@ async function callExplorer(params: Record<string, string>, network: string, api
   return (await response.json()) as { status?: string; message?: string; result?: string };
 }
 
+function isValidBitcoinAddress(addr: string) {
+  return /^(1[a-km-zA-HJ-NP-Z1-9]{25,34}|3[a-km-zA-HJ-NP-Z1-9]{25,34}|bc1[ac-hj-np-z02-9]{11,87})$/i.test(addr);
+}
+
+async function fetchBitcoinAddressBalanceSatoshis(address: string): Promise<number> {
+  const queryAddr = address.toLowerCase().startsWith("bc1") ? address.toLowerCase() : address;
+
+  // 1. Primary: Mempool.space
+  try {
+    const res = await fetch(`https://mempool.space/api/address/${encodeURIComponent(queryAddr)}`, {
+      cache: "no-store",
+    });
+    if (res.ok) {
+      const payload = (await res.json()) as {
+        chain_stats?: { funded_txo_sum?: number; spent_txo_sum?: number };
+        mempool_stats?: { funded_txo_sum?: number; spent_txo_sum?: number };
+      };
+      const confirmed =
+        Number(payload.chain_stats?.funded_txo_sum ?? 0) - Number(payload.chain_stats?.spent_txo_sum ?? 0);
+      const unconfirmed =
+        Number(payload.mempool_stats?.funded_txo_sum ?? 0) - Number(payload.mempool_stats?.spent_txo_sum ?? 0);
+      return Math.max(0, confirmed + unconfirmed);
+    }
+  } catch {
+    // Fallback below
+  }
+
+  // 2. Fallback: Blockstream.info
+  try {
+    const res = await fetch(`https://blockstream.info/api/address/${encodeURIComponent(queryAddr)}`, {
+      cache: "no-store",
+    });
+    if (res.ok) {
+      const payload = (await res.json()) as {
+        chain_stats?: { funded_txo_sum?: number; spent_txo_sum?: number };
+        mempool_stats?: { funded_txo_sum?: number; spent_txo_sum?: number };
+      };
+      const confirmed =
+        Number(payload.chain_stats?.funded_txo_sum ?? 0) - Number(payload.chain_stats?.spent_txo_sum ?? 0);
+      const unconfirmed =
+        Number(payload.mempool_stats?.funded_txo_sum ?? 0) - Number(payload.mempool_stats?.spent_txo_sum ?? 0);
+      return Math.max(0, confirmed + unconfirmed);
+    }
+  } catch {
+    // Fallback below
+  }
+
+  // 3. Fallback: Blockchain.info
+  const bcRes = await fetch(`https://blockchain.info/q/addressbalance/${encodeURIComponent(queryAddr)}`, {
+    cache: "no-store",
+  });
+  if (!bcRes.ok) {
+    throw new Error(`Gagal membaca saldo Bitcoin address (${queryAddr.slice(0, 10)}...).`);
+  }
+  const satoshis = Number(await bcRes.text());
+  if (!Number.isFinite(satoshis)) {
+    throw new Error(`Response saldo Bitcoin tidak valid untuk ${queryAddr.slice(0, 10)}...`);
+  }
+  return Math.max(0, satoshis);
+}
+
+async function fetchBtcIdrPrice(): Promise<number> {
+  const cgPrices = await fetchIdrPrices(["BTC"]).catch(() => new Map<string, number>());
+  const cg = cgPrices.get("BTC");
+  if (cg && cg > 0) return cg;
+
+  const [binancePrices, rate] = await Promise.all([
+    fetchBinancePrices().catch(() => new Map<string, number>()),
+    usdIdrRate().catch(() => 16_000),
+  ]);
+  const usdBtc = binancePrices.get("BTC") ?? 0;
+  return usdBtc > 0 ? usdBtc * rate : 0;
+}
+
+async function syncBitcoinWallet(addressesInput: string): Promise<SyncedAsset[]> {
+  const addresses = Array.from(
+    new Set(
+      addressesInput
+        .split(/[\s,;\n]+/)
+        .map((a) => a.trim())
+        .filter(Boolean),
+    ),
+  );
+
+  if (addresses.length === 0) {
+    throw new Error("Masukkan minimal 1 Bitcoin address (format 1..., 3..., atau bc1...).");
+  }
+
+  const invalid = addresses.filter((addr) => !isValidBitcoinAddress(addr));
+  if (invalid.length > 0) {
+    throw new Error(
+      `Format Bitcoin address tidak valid: ${invalid[0]}. Gunakan Legacy (1...), P2SH (3...), atau SegWit/Taproot (bc1...).`,
+    );
+  }
+
+  const [satoshiBalances, btcIdrPrice] = await Promise.all([
+    Promise.all(addresses.map((addr) => fetchBitcoinAddressBalanceSatoshis(addr))),
+    fetchBtcIdrPrice(),
+  ]);
+
+  const totalSatoshis = satoshiBalances.reduce((sum, s) => sum + s, 0);
+  const totalBtc = totalSatoshis / 1e8;
+
+  return [
+    {
+      assetType: "wallet",
+      symbol: "BTC",
+      name: addresses.length > 1 ? `Bitcoin (${addresses.length} addresses)` : "Bitcoin",
+      quantity: totalBtc,
+      currentPrice: btcIdrPrice,
+      value: totalBtc * btcIdrPrice,
+    },
+  ];
+}
+
 async function syncWallet(address: string, network: string, apiKey: string): Promise<SyncedAsset[]> {
+  if (network.toLowerCase() === "bitcoin") {
+    return syncBitcoinWallet(address);
+  }
+
   const normalizedAddress = address.trim().toLowerCase();
   if (!/^0x[a-f0-9]{40}$/.test(normalizedAddress)) {
-    throw new Error("Format wallet address tidak valid.");
+    throw new Error("Format EVM wallet address tidak valid (harus diawali 0x...).");
   }
 
   const assets: Array<Omit<SyncedAsset, "currentPrice" | "value">> = [];
@@ -753,10 +873,10 @@ export async function POST(request: NextRequest) {
     const passphrase = String(body.passphrase ?? "").trim();
     const connectionId = String(body.connectionId ?? "").trim();
 
-    if (platform !== "binance" && platform !== "okx" && platform !== "mexc" && platform !== "ibkr" && platform !== "wallet" && platform !== "etoro") {
+    if (platform !== "binance" && platform !== "okx" && platform !== "mexc" && platform !== "ibkr" && platform !== "wallet" && platform !== "bitcoin" && platform !== "etoro") {
       return NextResponse.json({ error: "Unsupported platform." }, { status: 400 });
     }
-    if (platform !== "wallet" && platform !== "ibkr" && (!apiKey || !apiSecret || (platform === "okx" && !passphrase))) {
+    if (platform !== "wallet" && platform !== "bitcoin" && platform !== "ibkr" && (!apiKey || !apiSecret || (platform === "okx" && !passphrase))) {
       return NextResponse.json({ error: "API credentials are required for manual sync." }, { status: 400 });
     }
 
@@ -767,15 +887,17 @@ export async function POST(request: NextRequest) {
           ? await syncOkx(apiKey, apiSecret, passphrase)
           : platform === "mexc"
             ? await syncMexc(apiKey, apiSecret)
-            : platform === "wallet"
-              ? await syncWallet(String(body.publicAddress ?? ""), String(body.network ?? "ethereum"), apiKey)
-              : platform === "etoro"
-                ? await syncEtoro(apiKey, apiSecret)
-                : await syncIbkr(
-                    String(body.publicAddress ?? ""),
-                    String(body.baseUrl ?? IBKR_GATEWAY_BASE_URL),
-                    String(body.sessionToken ?? "") || (connectionId ? request.cookies.get(ibkrSessionCookieName(connectionId))?.value ?? "" : ""),
-                  );
+            : platform === "bitcoin"
+              ? await syncBitcoinWallet(String(body.publicAddress ?? ""))
+              : platform === "wallet"
+                ? await syncWallet(String(body.publicAddress ?? ""), String(body.network ?? "ethereum"), apiKey)
+                : platform === "etoro"
+                  ? await syncEtoro(apiKey, apiSecret)
+                  : await syncIbkr(
+                      String(body.publicAddress ?? ""),
+                      String(body.baseUrl ?? IBKR_GATEWAY_BASE_URL),
+                      String(body.sessionToken ?? "") || (connectionId ? request.cookies.get(ibkrSessionCookieName(connectionId))?.value ?? "" : ""),
+                    );
 
     return NextResponse.json({ assets, syncedAt: new Date().toISOString() });
   } catch (error) {

@@ -4,6 +4,11 @@ import React, { createContext, useContext, useEffect, useRef, useState, type Set
 import type { User } from "firebase/auth";
 import { usePortfolio } from "@/lib/use-portfolio";
 import { useAuthUser } from "@/lib/use-auth-user";
+import {
+  isFirestoreCurrentlyBlocked,
+  refreshOfficialQuotaForGuard,
+} from "@/lib/firebase-quota-guard";
+import { FirebaseQuotaGuardModal } from "@/components/aegis/firebase-quota-guard-modal";
 import { buildSnapshotFromHoldings, formatCurrency, formatNumber, type PortfolioData, type Snapshot } from "@/lib/portfolio";
 import { fetchHistoricalPrices } from "@/components/aegis/client-utils";
 
@@ -11,6 +16,8 @@ type PortfolioContextType = {
   data: PortfolioData;
   setData: (next: SetStateAction<PortfolioData>) => void;
   syncStatus: string;
+  hasUnsyncedLocalChanges: boolean;
+  retrySyncNow: () => Promise<void>;
   user: User | null;
   loading: boolean;
   privacyMode: boolean;
@@ -38,7 +45,7 @@ const PortfolioContext = createContext<PortfolioContextType | undefined>(undefin
 export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuthUser();
   const portfolioKey = user?.email || user?.uid || "anonymous";
-  const [data, setData, syncStatus] = usePortfolio(portfolioKey, user);
+  const [data, setData, syncStatus, { hasUnsyncedLocalChanges, retrySyncNow }] = usePortfolio(portfolioKey, user);
   const [privacyMode, setPrivacyModeState] = useState(false);
   const [theme, setThemeState] = useState<"dark" | "light">(() => {
     if (typeof window !== "undefined") {
@@ -152,6 +159,16 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   }, [user]);
 
   useEffect(() => {
+    if (!user || typeof window === "undefined") return;
+    const interval = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      if (isFirestoreCurrentlyBlocked()) return;
+      void refreshOfficialQuotaForGuard();
+    }, 180_000);
+    return () => window.clearInterval(interval);
+  }, [user]);
+
+  useEffect(() => {
     if (!user || loading || syncStatus.startsWith("Loading") || syncStatus.startsWith("Sign in")) return;
     const latestDate = data.snapshots.map((snapshot) => snapshot.date).sort().at(-1) ?? "";
     const latestAutoSync = data.autoPortfolio.assets.map((asset) => asset.syncedAt).sort().at(-1) ?? "";
@@ -244,8 +261,9 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <PortfolioContext.Provider value={{ data, setData, syncStatus, user, loading, privacyMode, setPrivacyMode, togglePrivacyMode, maskSensitiveText, formatSensitiveCurrency, formatSensitiveNumber, theme, setTheme, toggleTheme }}>
+    <PortfolioContext.Provider value={{ data, setData, syncStatus, hasUnsyncedLocalChanges, retrySyncNow, user, loading, privacyMode, setPrivacyMode, togglePrivacyMode, maskSensitiveText, formatSensitiveCurrency, formatSensitiveNumber, theme, setTheme, toggleTheme }}>
       {children}
+      <FirebaseQuotaGuardModal />
       {weeklySnapshotPrompt ? (
         <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 px-4 backdrop-blur-sm">
           <div className="w-full max-w-md rounded-lg border border-white/10 bg-zinc-950 p-5 shadow-2xl">

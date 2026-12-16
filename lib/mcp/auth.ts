@@ -1,4 +1,8 @@
 import type { NextRequest } from "next/server";
+import {
+  checkServerFirestoreAllowed,
+  recordServerFirestoreOp,
+} from "@/lib/firebase-quota-guard-server";
 import { getAdminFirestore } from "@/lib/mcp/firebase-admin";
 import {
   MCP_CACHE_TTL,
@@ -119,12 +123,31 @@ export async function resolveMcpUserAndAuth(
           mcpCacheInvalidateKey(tokenCacheKey);
         }
 
+        const guard = checkServerFirestoreAllowed("read", 1, "mcp:auth:listUsers");
+        if (!guard.allowed) {
+          return {
+            authenticated: false,
+            userId: "",
+            error: guard.reason || "MCP Firestore access blocked by Quota Guard.",
+          };
+        }
+
         const usersSnap = await adminDb.collection("users").select().limit(20).get();
+        recordServerFirestoreOp("read", Math.max(1, usersSnap.size));
         if (!usersSnap.empty) {
           const profileRefs = usersSnap.docs.map((uDoc) =>
             uDoc.ref.collection("aegis_profile").doc("main"),
           );
+          const profileGuard = checkServerFirestoreAllowed("read", profileRefs.length, "mcp:auth:getProfiles");
+          if (!profileGuard.allowed) {
+            return {
+              authenticated: false,
+              userId: "",
+              error: profileGuard.reason || "MCP Firestore access blocked by Quota Guard.",
+            };
+          }
           const profileSnaps = await adminDb.getAll(...profileRefs);
+          recordServerFirestoreOp("read", profileRefs.length);
 
           for (let i = 0; i < profileSnaps.length; i++) {
             const profileSnap = profileSnaps[i];

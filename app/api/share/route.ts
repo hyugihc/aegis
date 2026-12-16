@@ -61,12 +61,23 @@ export async function POST(request: Request) {
         updatedAt: new Date().toISOString(),
       };
       const saved = await savePublicShare(sanitizedPayload, auth.token);
-      return NextResponse.json({ ok: true, token, storage: saved.storage });
+      return NextResponse.json({
+        ok: true,
+        token,
+        storage: saved.storage,
+        quotaGuardBlocked: saved.quotaGuardBlocked ?? false,
+        guardMode: saved.guardMode,
+      });
     }
 
     if (action === "revoke" || action === "delete") {
-      await updatePublicShareStatus(token, auth.ownerId, action, auth.token);
-      return NextResponse.json({ ok: true, token, action });
+      const res = await updatePublicShareStatus(token, auth.ownerId, action, auth.token);
+      return NextResponse.json({
+        ok: true,
+        token,
+        action,
+        quotaGuardBlocked: res.quotaGuardBlocked ?? false,
+      });
     }
 
     return NextResponse.json({ error: "Unsupported share action." }, { status: 400 });

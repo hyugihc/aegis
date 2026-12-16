@@ -1,16 +1,16 @@
 const MAX_ENTRIES = 500;
 
 export const MCP_CACHE_TTL = {
-  EFFECTIVE_USER_ID: 10 * 60_000,
-  AUTH_TOKEN_USER: 2 * 60_000,
-  PROFILE: 60_000,
-  HOLDINGS: 60_000,
-  SNAPSHOT: 60_000,
-  SNAPSHOT_BY_ID: 120_000,
-  MASTER: 120_000,
-  CASHFLOW: 60_000,
-  BACKUPS: 60_000,
-  FULL_PORTFOLIO: 60_000,
+  EFFECTIVE_USER_ID: 30 * 60_000,
+  AUTH_TOKEN_USER: 10 * 60_000,
+  PROFILE: 5 * 60_000,
+  HOLDINGS: 5 * 60_000,
+  SNAPSHOT: 5 * 60_000,
+  SNAPSHOT_BY_ID: 10 * 60_000,
+  MASTER: 10 * 60_000,
+  CASHFLOW: 5 * 60_000,
+  BACKUPS: 5 * 60_000,
+  FULL_PORTFOLIO: 5 * 60_000,
 } as const;
 
 interface CacheEntry<T = unknown> {
@@ -57,10 +57,15 @@ export function mcpCacheGet<T>(key: string): T | undefined {
   const entry = state.store.get(key);
   if (!entry) return undefined;
   if (entry.expiresAt <= Date.now()) {
-    state.store.delete(key);
     return undefined;
   }
   return entry.value as T;
+}
+
+export function mcpCacheGetStale<T>(key: string): T | undefined {
+  const state = getState();
+  const entry = state.store.get(key);
+  return entry ? (entry.value as T) : undefined;
 }
 
 export function mcpCacheSet<T>(key: string, value: T, ttlMs: number): void {

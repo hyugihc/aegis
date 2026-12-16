@@ -1,5 +1,9 @@
 import { promises as fs } from "fs";
 import path from "path";
+import {
+  checkServerFirestoreAllowed,
+  recordServerFirestoreOp,
+} from "@/lib/firebase-quota-guard-server";
 import { getAdminFirestore } from "@/lib/mcp/firebase-admin";
 import type { PublicSharePayload } from "@/lib/share-payload";
 
@@ -7,6 +11,33 @@ export { buildPublicSharePayload, type PublicSharePayload } from "@/lib/share-pa
 
 const PUBLIC_SHARES_COLLECTION = "aegis_public_shares";
 const LOCAL_SHARES_FILE = path.join(process.cwd(), ".aegis-local-shares.json");
+const SHARE_CACHE_TTL_MS = 60_000;
+const SHARE_CACHE_MAX_ENTRIES = 100;
+const publicShareCache = new Map<string, { value: PublicSharePayload | null; expiresAt: number }>();
+
+function getCachedPublicShare(token: string): PublicSharePayload | null | undefined {
+  const entry = publicShareCache.get(token);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    publicShareCache.delete(token);
+    return undefined;
+  }
+  return entry.value;
+}
+
+function setCachedPublicShare(token: string, value: PublicSharePayload | null): void {
+  if (publicShareCache.size >= SHARE_CACHE_MAX_ENTRIES && !publicShareCache.has(token)) {
+    const oldestKey = publicShareCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      publicShareCache.delete(oldestKey);
+    }
+  }
+  publicShareCache.set(token, { value, expiresAt: Date.now() + SHARE_CACHE_TTL_MS });
+}
+
+function invalidateCachedPublicShare(token: string): void {
+  publicShareCache.delete(token);
+}
 
 function firestoreBaseUrl() {
   const projectId =
@@ -49,10 +80,20 @@ async function writeLocalShares(map: Record<string, PublicSharePayload>): Promis
 export async function savePublicShare(
   payload: PublicSharePayload,
   userBearerToken?: string,
-): Promise<{ storage: "admin" | "firestore_rest" | "local" }> {
+): Promise<{ storage: "admin" | "firestore_rest" | "local"; quotaGuardBlocked?: boolean; guardMode?: string }> {
+  const guard = checkServerFirestoreAllowed("write", 1, "share:publish");
+  if (!guard.allowed) {
+    const localMap = await readLocalShares();
+    localMap[payload.token] = payload;
+    await writeLocalShares(localMap);
+    return { storage: "local", quotaGuardBlocked: true, guardMode: guard.mode };
+  }
+
   const adminDb = getAdminFirestore();
   if (adminDb) {
     await adminDb.collection(PUBLIC_SHARES_COLLECTION).doc(payload.token).set(payload);
+    recordServerFirestoreOp("write", 1);
+    setCachedPublicShare(payload.token, payload);
     return { storage: "admin" };
   }
 
@@ -81,6 +122,8 @@ export async function savePublicShare(
         }),
       });
       if (res.ok) {
+        recordServerFirestoreOp("write", 1);
+        setCachedPublicShare(payload.token, payload);
         return { storage: "firestore_rest" };
       }
     } catch (err) {
@@ -91,6 +134,7 @@ export async function savePublicShare(
   const localMap = await readLocalShares();
   localMap[payload.token] = payload;
   await writeLocalShares(localMap);
+  setCachedPublicShare(payload.token, payload);
   return { storage: "local" };
 }
 
@@ -99,29 +143,38 @@ export async function updatePublicShareStatus(
   ownerId: string,
   action: "revoke" | "delete",
   userBearerToken?: string,
-): Promise<void> {
-  const adminDb = getAdminFirestore();
-  if (adminDb) {
+): Promise<{ quotaGuardBlocked?: boolean }> {
+  const guard = checkServerFirestoreAllowed(
+    action === "delete" ? "delete" : "write",
+    1,
+    `share:${action}`,
+  );
+  const adminDb = guard.allowed ? getAdminFirestore() : null;
+  if (guard.allowed && adminDb) {
     const docRef = adminDb.collection(PUBLIC_SHARES_COLLECTION).doc(token);
     const snap = await docRef.get();
+    recordServerFirestoreOp("read", 1);
     if (snap.exists) {
       const existing = snap.data() as PublicSharePayload;
       if (existing.ownerId === ownerId) {
         if (action === "delete") {
           await docRef.delete();
+          recordServerFirestoreOp("delete", 1);
         } else {
           await docRef.set({ ...existing, active: false, updatedAt: new Date().toISOString() }, { merge: true });
+          recordServerFirestoreOp("write", 1);
         }
       }
     }
-  } else if (userBearerToken) {
+  } else if (guard.allowed && userBearerToken) {
     try {
       const url = `${firestoreBaseUrl()}/${PUBLIC_SHARES_COLLECTION}/${encodeURIComponent(token)}`;
       if (action === "delete") {
-        await fetch(url, {
+        const res = await fetch(url, {
           method: "DELETE",
           headers: { Authorization: `Bearer ${userBearerToken}` },
         });
+        if (res.ok) recordServerFirestoreOp("delete", 1);
       } else {
         const existing = await getPublicShareByToken(token);
         if (existing) {
@@ -142,21 +195,39 @@ export async function updatePublicShareStatus(
     }
     await writeLocalShares(localMap);
   }
+  invalidateCachedPublicShare(token);
+  return guard.allowed ? {} : { quotaGuardBlocked: true };
 }
 
 export async function getPublicShareByToken(token: string): Promise<PublicSharePayload | null> {
   if (!token) return null;
 
+  const cached = getCachedPublicShare(token);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const guard = checkServerFirestoreAllowed("read", 1, "share:get");
+  if (!guard.allowed) {
+    const localMap = await readLocalShares();
+    return localMap[token] ?? null;
+  }
+
   const adminDb = getAdminFirestore();
   if (adminDb) {
     const snap = await adminDb.collection(PUBLIC_SHARES_COLLECTION).doc(token).get();
+    recordServerFirestoreOp("read", 1);
     if (snap.exists) {
       const d = snap.data() as Record<string, unknown>;
-      if (typeof d.payloadJson === "string") {
-        const parsed = JSON.parse(d.payloadJson) as PublicSharePayload;
-        return { ...parsed, active: typeof d.active === "boolean" ? d.active : parsed.active };
-      }
-      return d as unknown as PublicSharePayload;
+      const resolved =
+        typeof d.payloadJson === "string"
+          ? (() => {
+              const parsed = JSON.parse(d.payloadJson) as PublicSharePayload;
+              return { ...parsed, active: typeof d.active === "boolean" ? d.active : parsed.active };
+            })()
+          : (d as unknown as PublicSharePayload);
+      setCachedPublicShare(token, resolved);
+      return resolved;
     }
   }
 
@@ -164,6 +235,9 @@ export async function getPublicShareByToken(token: string): Promise<PublicShareP
   try {
     const url = `${firestoreBaseUrl()}/${PUBLIC_SHARES_COLLECTION}/${encodeURIComponent(token)}`;
     const res = await fetch(url, { cache: "no-store" });
+    if (res.ok || res.status === 404) {
+      recordServerFirestoreOp("read", 1);
+    }
     if (res.ok) {
       const doc = (await res.json()) as {
         fields?: {
@@ -173,10 +247,12 @@ export async function getPublicShareByToken(token: string): Promise<PublicShareP
       };
       if (doc.fields?.payloadJson?.stringValue) {
         const parsed = JSON.parse(doc.fields.payloadJson.stringValue) as PublicSharePayload;
-        return {
+        const resolved = {
           ...parsed,
           active: doc.fields.active?.booleanValue ?? parsed.active,
         };
+        setCachedPublicShare(token, resolved);
+        return resolved;
       }
     }
   } catch {
@@ -184,5 +260,9 @@ export async function getPublicShareByToken(token: string): Promise<PublicShareP
   }
 
   const localMap = await readLocalShares();
-  return localMap[token] ?? null;
+  const localShare = localMap[token] ?? null;
+  if (localShare) {
+    setCachedPublicShare(token, localShare);
+  }
+  return localShare;
 }

@@ -14,9 +14,17 @@ import {
   Timestamp,
   writeBatch,
   type DocumentData,
+  type Query,
+  type SetOptions,
   type WriteBatch,
 } from "firebase/firestore";
 import { firebaseDb } from "@/lib/firebase";
+import {
+  assertFirestoreAllowed,
+  evaluateQuotaGuard,
+  markQuotaExhaustedFromFirestoreError,
+} from "@/lib/firebase-quota-guard";
+import { isFirestoreQuotaError, recordFirestoreUsage } from "@/lib/firebase-usage-tracker";
 import type {
   AutoPortfolioAsset,
   AutoPortfolioConnection,
@@ -26,11 +34,108 @@ import type {
   HoldingSnapshot,
   IncomeSource,
   MasterItem,
-  MasterKey,
   PortfolioData,
+  Snapshot,
 } from "@/lib/portfolio";
 import { emptyPortfolio, getHoldingLabels, normalizePortfolioData, normalizeSimulatorSettings } from "@/lib/portfolio";
 import { getSecureCredentials, saveSecureCredentials } from "@/lib/firebase-functions";
+
+export type PortfolioSyncDomain =
+  | "profile"
+  | "masters"
+  | "holdings"
+  | "snapshots"
+  | "autoPortfolio"
+  | "cashflow"
+  | "shareTokens";
+
+export type PortfolioSyncMeta = {
+  revision: string;
+  domains: Partial<Record<PortfolioSyncDomain, string>>;
+};
+
+const ALL_SYNC_DOMAINS: PortfolioSyncDomain[] = [
+  "profile",
+  "masters",
+  "holdings",
+  "snapshots",
+  "autoPortfolio",
+  "cashflow",
+  "shareTokens",
+];
+
+const EMBEDDED_SNAPSHOT_MAX_BYTES = 700_000;
+const LEGACY_SNAPSHOT_READ_CHUNK = 10;
+const legacySnapshotIdsByUser = new Map<string, Set<string>>();
+
+function createSyncRevision(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function parseSyncMeta(raw: unknown): PortfolioSyncMeta | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const revision = typeof record.revision === "string" ? record.revision.trim() : "";
+  if (!revision) return null;
+
+  const rawDomains = record.domains && typeof record.domains === "object"
+    ? (record.domains as Record<string, unknown>)
+    : {};
+  const domains: Partial<Record<PortfolioSyncDomain, string>> = {};
+  for (const domain of ALL_SYNC_DOMAINS) {
+    const val = rawDomains[domain];
+    if (typeof val === "string" && val.trim()) {
+      domains[domain] = val.trim();
+    }
+  }
+  return { revision, domains };
+}
+
+function nextSyncMetaForDomains(
+  current: PortfolioSyncMeta | null | undefined,
+  changedDomains: PortfolioSyncDomain[],
+): PortfolioSyncMeta {
+  const rev = createSyncRevision();
+  const nextDomains: Partial<Record<PortfolioSyncDomain, string>> = {
+    ...(current?.domains ?? {}),
+  };
+  for (const domain of changedDomains) {
+    nextDomains[domain] = rev;
+  }
+  return { revision: rev, domains: nextDomains };
+}
+
+function serializeSnapshotLines(lines: HoldingSnapshot[]) {
+  return lines.map((line) => ({
+    holdingId: String(line.holdingId ?? ""),
+    amount: Number(line.amount ?? 0),
+    price: Number(line.price ?? 0),
+    value: Number(line.value ?? 0),
+    useCalculated: Boolean(line.useCalculated ?? false),
+  }));
+}
+
+function canEmbedSnapshotLines(lines: HoldingSnapshot[]): boolean {
+  try {
+    return JSON.stringify(serializeSnapshotLines(lines)).length < EMBEDDED_SNAPSHOT_MAX_BYTES;
+  } catch {
+    return false;
+  }
+}
+
+function extractEmbeddedSnapshotLines(rawLines: unknown): HoldingSnapshot[] | null {
+  if (!Array.isArray(rawLines)) return null;
+  return rawLines.map((item) => {
+    const row = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+    return {
+      holdingId: String(row.holdingId ?? ""),
+      amount: Number(row.amount ?? 0),
+      price: Number(row.price ?? 0),
+      value: Number(row.value ?? 0),
+      useCalculated: Boolean(row.useCalculated ?? false),
+    };
+  });
+}
 
 const USER_COLLECTION = "users";
 const PROFILE_COLLECTION = "aegis_profile";
@@ -71,7 +176,7 @@ function userDocument(userId: string, collectionName: string, documentId: string
   return doc(userCollection(userId, collectionName), documentId);
 }
 
-function cleanRecordValue(val: any): any {
+function cleanRecordValue(val: unknown): unknown {
   if (val === undefined) return null;
   if (Array.isArray(val)) {
     return val.map(cleanRecordValue);
@@ -80,16 +185,17 @@ function cleanRecordValue(val: any): any {
     if (val instanceof FieldValue || val instanceof Timestamp || val instanceof DocumentReference) {
       return val;
     }
-    const constructorName = val.constructor?.name;
+    const obj = val as Record<string, unknown> & { constructor?: { name?: string }; _delegate?: unknown };
+    const constructorName = obj.constructor?.name;
     if (constructorName === "FieldValue" || constructorName === "Timestamp" || constructorName === "DocumentReference") {
       return val;
     }
-    if (val._delegate) {
+    if (obj._delegate) {
       return val;
     }
-    const cleaned: Record<string, any> = {};
-    for (const key of Object.keys(val)) {
-      const v = val[key];
+    const cleaned: Record<string, unknown> = {};
+    for (const key of Object.keys(obj)) {
+      const v = obj[key];
       if (v !== undefined) {
         cleaned[key] = cleanRecordValue(v);
       }
@@ -99,8 +205,8 @@ function cleanRecordValue(val: any): any {
   return val;
 }
 
-function cleanRecord<T extends { id: string }>(record: T) {
-  const cleaned = cleanRecordValue(record);
+function cleanRecord<T extends { id: string }>(record: T): Record<string, unknown> {
+  const cleaned = cleanRecordValue(record) as Record<string, unknown>;
   cleaned.updatedAt = serverTimestamp();
   return cleaned;
 }
@@ -216,21 +322,356 @@ function cashflowRecordFromDoc(id: string, data: DocumentData): CashflowRecord {
   };
 }
 
-async function commitBatches(writeOps: Array<(batch: WriteBatch) => void>) {
-  for (let index = 0; index < writeOps.length; index += 450) {
-    const batch = writeBatch(firebaseDb);
-    writeOps.slice(index, index + 450).forEach((operation) => operation(batch));
-    await batch.commit();
+async function trackedGetDoc<T>(ref: DocumentReference<T>, source: string) {
+  assertFirestoreAllowed("read", 1, source);
+  try {
+    const snap = await getDoc(ref);
+    recordFirestoreUsage("read", 1, source);
+    return snap;
+  } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      markQuotaExhaustedFromFirestoreError(source, error instanceof Error ? error.message : undefined);
+    }
+    throw error;
   }
 }
 
-export async function loadPortfolioFromFirestore(userId: string, fallbackUid?: string): Promise<{ data: PortfolioData; exists: boolean }> {
+async function trackedGetDocs<T>(q: Query<T>, source: string) {
+  assertFirestoreAllowed("read", 1, source);
+  try {
+    const snap = await getDocs(q);
+    recordFirestoreUsage("read", Math.max(1, snap.size), source);
+    return snap;
+  } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      markQuotaExhaustedFromFirestoreError(source, error instanceof Error ? error.message : undefined);
+    }
+    throw error;
+  }
+}
+
+async function trackedSetDoc(
+  ref: DocumentReference<DocumentData>,
+  data: DocumentData,
+  source: string,
+  options?: SetOptions,
+) {
+  assertFirestoreAllowed("write", 1, source);
+  try {
+    if (options) {
+      await setDoc(ref, data, options);
+    } else {
+      await setDoc(ref, data);
+    }
+    recordFirestoreUsage("write", 1, source);
+  } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      markQuotaExhaustedFromFirestoreError(source, error instanceof Error ? error.message : undefined);
+    }
+    throw error;
+  }
+}
+
+async function trackedDeleteDoc<T>(ref: DocumentReference<T>, source: string) {
+  assertFirestoreAllowed("delete", 1, source);
+  try {
+    await deleteDoc(ref);
+    recordFirestoreUsage("delete", 1, source);
+  } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      markQuotaExhaustedFromFirestoreError(source, error instanceof Error ? error.message : undefined);
+    }
+    throw error;
+  }
+}
+
+async function commitBatches(writeOps: Array<(batch: WriteBatch) => void>, source = "batchSync") {
+  for (let index = 0; index < writeOps.length; index += 450) {
+    const batch = writeBatch(firebaseDb);
+    let writes = 0;
+    let deletes = 0;
+    const trackedBatch = new Proxy(batch, {
+      get(target, prop, receiver) {
+        if (prop === "set" || prop === "update") {
+          const fn = Reflect.get(target, prop, target) as (...args: unknown[]) => unknown;
+          return (...args: unknown[]) => {
+            writes += 1;
+            return fn.apply(target, args);
+          };
+        }
+        if (prop === "delete") {
+          const fn = target.delete;
+          return (...args: unknown[]) => {
+            deletes += 1;
+            return (fn as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    writeOps.slice(index, index + 450).forEach((operation) => operation(trackedBatch));
+    if (writes > 0) assertFirestoreAllowed("write", writes, source);
+    if (deletes > 0) assertFirestoreAllowed("delete", deletes, source);
+    try {
+      await batch.commit();
+      if (writes > 0) recordFirestoreUsage("write", writes, source);
+      if (deletes > 0) recordFirestoreUsage("delete", deletes, source);
+    } catch (error) {
+      if (isFirestoreQuotaError(error)) {
+        markQuotaExhaustedFromFirestoreError(source, error instanceof Error ? error.message : undefined);
+      }
+      throw error;
+    }
+  }
+}
+
+async function resolveProfileCredentials(data: PortfolioData, userId: string) {
+  const ps = data.settings.priceServices;
+  const hasSecurePriceCreds =
+    ps.alphaVantageApiKey === "[SECURE]" ||
+    ps.finnhubApiKey === "[SECURE]" ||
+    ps.metalsDevApiKey === "[SECURE]" ||
+    ps.coinGeckoApiKey === "[SECURE]" ||
+    ps.coinMarketCapApiKey === "[SECURE]" ||
+    ps.twelveDataApiKey === "[SECURE]";
+  const hasSecureAiCred = data.settings.ai.apiKey === "[SECURE]";
+
+  if (hasSecurePriceCreds || hasSecureAiCred) {
+    try {
+      const [secure, aiSecure] = await Promise.all([
+        hasSecurePriceCreds ? getSecureCredentials("price_service", "main") : Promise.resolve(null),
+        hasSecureAiCred ? getSecureCredentials("ai_service", "main") : Promise.resolve(null),
+      ]);
+      if (secure) {
+        if (secure.alphaVantageApiKey) ps.alphaVantageApiKey = secure.alphaVantageApiKey;
+        if (secure.finnhubApiKey) ps.finnhubApiKey = secure.finnhubApiKey;
+        if (secure.metalsDevApiKey) ps.metalsDevApiKey = secure.metalsDevApiKey;
+        if (secure.coinGeckoApiKey) ps.coinGeckoApiKey = secure.coinGeckoApiKey;
+        if (secure.coinMarketCapApiKey) ps.coinMarketCapApiKey = secure.coinMarketCapApiKey;
+        if (secure.twelveDataApiKey) ps.twelveDataApiKey = secure.twelveDataApiKey;
+      }
+      if (aiSecure?.apiKey) {
+        data.settings.ai.apiKey = aiSecure.apiKey;
+      }
+    } catch (error) {
+      console.warn("Secure credentials unavailable:", error instanceof Error ? error.message : error);
+    }
+  }
+
+  const loadedPriceCreds = priceCredsPayload(data.settings.priceServices);
+  if (Object.values(loadedPriceCreds).some((val) => val && val !== "[SECURE]")) {
+    lastSavedPriceCreds.set(userId, JSON.stringify(loadedPriceCreds));
+  }
+  if (data.settings.ai.apiKey && data.settings.ai.apiKey !== "[SECURE]") {
+    lastSavedAiCreds.set(userId, data.settings.ai.apiKey);
+  }
+}
+
+function applyProfileSnapshotToData(data: PortfolioData, profile: DocumentData) {
+  data.profile = {
+    displayName: String(profile.displayName ?? data.profile.displayName),
+    email: String(profile.email ?? data.profile.email),
+    currency: "IDR",
+  };
+
+  const settings = profile.settings ?? {};
+  const priceServices = settings.priceServices ?? {};
+  const ai = settings.ai ?? {};
+  const dss = settings.dss ?? {};
+
+  data.settings = {
+    ...data.settings,
+    theme: settings.theme === "light" || settings.theme === "dark" ? settings.theme : undefined,
+    priceServices: {
+      ...data.settings.priceServices,
+      alphaVantageApiKey: String(priceServices.alphaVantageApiKey ?? data.settings.priceServices.alphaVantageApiKey),
+      finnhubApiKey: String(priceServices.finnhubApiKey ?? data.settings.priceServices.finnhubApiKey),
+      metalsDevApiKey: String(priceServices.metalsDevApiKey ?? data.settings.priceServices.metalsDevApiKey),
+      coinGeckoApiKey: String(priceServices.coinGeckoApiKey ?? data.settings.priceServices.coinGeckoApiKey),
+      coinMarketCapApiKey: String(priceServices.coinMarketCapApiKey ?? data.settings.priceServices.coinMarketCapApiKey),
+      twelveDataApiKey: String(priceServices.twelveDataApiKey ?? data.settings.priceServices.twelveDataApiKey),
+      marketTileSymbols: Array.isArray(priceServices.marketTileSymbols)
+        ? priceServices.marketTileSymbols.map(String)
+        : data.settings.priceServices.marketTileSymbols,
+    },
+    weeklyReminderEnabled: Boolean(settings.weeklyReminderEnabled ?? data.settings.weeklyReminderEnabled),
+    ai: {
+      ...data.settings.ai,
+      enabled: Boolean(ai.enabled ?? data.settings.ai.enabled),
+      provider: ["gemini", "claude", "openai", "disabled"].includes(String(ai.provider))
+        ? ai.provider
+        : data.settings.ai.provider,
+      apiKey: String(ai.apiKey ?? data.settings.ai.apiKey),
+      model: String(ai.model ?? data.settings.ai.model),
+      promptTemplate: String(ai.promptTemplate ?? data.settings.ai.promptTemplate),
+    },
+    dss: {
+      ...data.settings.dss,
+      targetAllocations: { ...data.settings.dss.targetAllocations, ...(dss.targetAllocations ?? {}) },
+      rebalanceThresholds: { ...data.settings.dss.rebalanceThresholds, ...(dss.rebalanceThresholds ?? {}) },
+      riskWarningThreshold: Number(dss.riskWarningThreshold ?? data.settings.dss.riskWarningThreshold),
+      rebalanceDimension: dss.rebalanceDimension ? String(dss.rebalanceDimension) : data.settings.dss.rebalanceDimension,
+    },
+    holdingLabels: Array.isArray(settings.holdingLabels)
+      ? settings.holdingLabels.map((l: Record<string, unknown>) => ({ id: String(l.id), name: String(l.name) }))
+      : data.settings.holdingLabels,
+    mcp: {
+      enabled: Boolean(settings.mcp?.enabled ?? true),
+      apiKey: String(settings.mcp?.apiKey ?? ""),
+    },
+    simulator: normalizeSimulatorSettings(settings.simulator),
+    holdingsColumnOrder: Array.isArray(settings.holdingsColumnOrder)
+      ? settings.holdingsColumnOrder.map(String).map((id: string) => id.trim()).filter(Boolean)
+      : data.settings.holdingsColumnOrder,
+  };
+}
+
+async function loadMastersFromFirestore(finalUserId: string, baseData: PortfolioData) {
+  const holdingLabels = getHoldingLabels(baseData.settings);
+  const activeMasterKeys = ["assets", "platforms", ...holdingLabels.map((l) => l.id)];
+
+  const masterEntries = await Promise.all(
+    activeMasterKeys.map(async (key) => {
+      const colName = masterCollections[key] || `aegis_custom_${key}`;
+      const snapshot = await trackedGetDocs(
+        query(userCollection(finalUserId, colName), orderBy("name")),
+        `loadPortfolio:master:${key}`,
+      );
+      const items = snapshot.docs.map((item) => masterFromDoc(item.id, item.data()));
+      const seedItems = baseData.masters[key];
+      if (items.length === 0 && seedItems && seedItems.length > 0) {
+        return [key, seedItems] as const;
+      }
+      return [key, items] as const;
+    }),
+  );
+
+  const masters: Record<string, MasterItem[]> = {};
+  masterEntries.forEach(([key, items]) => {
+    masters[key] = items;
+  });
+  return masters;
+}
+
+async function loadSnapshotsOptimized(finalUserId: string): Promise<Snapshot[]> {
+  const snapshotsSnapshot = await trackedGetDocs(
+    query(userCollection(finalUserId, SNAPSHOTS_COLLECTION), orderBy("date")),
+    "loadPortfolio:snapshots",
+  );
+
+  const resultSlots: Array<Snapshot | null> = new Array(snapshotsSnapshot.docs.length).fill(null);
+  const legacyDocs: Array<{ index: number; id: string; data: DocumentData }> = [];
+  const legacyIds = new Set<string>();
+
+  snapshotsSnapshot.docs.forEach((snapshotDoc, index) => {
+    const snapshotData = snapshotDoc.data();
+    const embeddedLines = extractEmbeddedSnapshotLines(snapshotData.lines);
+    if (embeddedLines !== null) {
+      resultSlots[index] = {
+        id: snapshotDoc.id,
+        date: String(snapshotData.date ?? ""),
+        notes: String(snapshotData.notes ?? ""),
+        totalValue: Number(snapshotData.totalValue ?? embeddedLines.reduce((sum, line) => sum + line.value, 0)),
+        lines: embeddedLines,
+      };
+    } else {
+      legacyIds.add(snapshotDoc.id);
+      legacyDocs.push({ index, id: snapshotDoc.id, data: snapshotData });
+    }
+  });
+
+  if (legacyIds.size > 0) {
+    legacySnapshotIdsByUser.set(finalUserId, legacyIds);
+  } else {
+    legacySnapshotIdsByUser.delete(finalUserId);
+  }
+
+  const legacySnapshotsToBackfill: Snapshot[] = [];
+  for (let i = 0; i < legacyDocs.length; i += LEGACY_SNAPSHOT_READ_CHUNK) {
+    const chunk = legacyDocs.slice(i, i + LEGACY_SNAPSHOT_READ_CHUNK);
+    const chunkSnaps = await Promise.all(
+      chunk.map(async ({ index, id, data: snapshotData }) => {
+        const linesSnapshot = await trackedGetDocs(
+          collection(userDocument(finalUserId, SNAPSHOTS_COLLECTION, id), HOLDING_SNAPSHOTS_COLLECTION),
+          "loadPortfolio:snapshotLines",
+        );
+        const lines = linesSnapshot.docs.map((line) => lineFromDoc(line.id, line.data()));
+        const snap: Snapshot = {
+          id,
+          date: String(snapshotData.date ?? ""),
+          notes: String(snapshotData.notes ?? ""),
+          totalValue: Number(snapshotData.totalValue ?? lines.reduce((sum, line) => sum + line.value, 0)),
+          lines,
+        };
+        resultSlots[index] = snap;
+        return snap;
+      }),
+    );
+    legacySnapshotsToBackfill.push(...chunkSnaps);
+  }
+
+  if (legacySnapshotsToBackfill.length > 0 && typeof window !== "undefined") {
+    const toBackfill = legacySnapshotsToBackfill.filter((snap) => canEmbedSnapshotLines(snap.lines));
+    if (toBackfill.length > 0) {
+      const guard = evaluateQuotaGuard({ op: "write", count: toBackfill.length });
+      if (!guard.isBlocked && guard.exceededMetrics.length === 0) {
+        try {
+          const backfillOps: Array<(batch: WriteBatch) => void> = toBackfill.map((snap) => (batch) => {
+            batch.set(
+              userDocument(finalUserId, SNAPSHOTS_COLLECTION, snap.id),
+              {
+                lines: serializeSnapshotLines(snap.lines),
+                holdingsCount: snap.lines.length,
+                linesFormat: "embedded",
+                updatedAt: serverTimestamp(),
+              },
+              { merge: true },
+            );
+          });
+          await commitBatches(backfillOps, "migrateSnapshots:embedLines");
+          const currentLegacySet = legacySnapshotIdsByUser.get(finalUserId);
+          if (currentLegacySet) {
+            toBackfill.forEach((snap) => currentLegacySet.delete(snap.id));
+            if (currentLegacySet.size === 0) {
+              legacySnapshotIdsByUser.delete(finalUserId);
+            }
+          }
+        } catch {
+          // Non-fatal: legacy subcollection remains intact for next load
+        }
+      }
+    }
+  }
+
+  return resultSlots.filter((snap): snap is Snapshot => snap !== null);
+}
+
+export async function loadPortfolioFromFirestore(
+  userId: string,
+  fallbackUid?: string,
+  options?: {
+    cachedData?: PortfolioData | null;
+    cachedSyncMeta?: PortfolioSyncMeta | null;
+    cachedResolvedUserId?: string | null;
+    forceFullLoad?: boolean;
+  },
+): Promise<{
+  data: PortfolioData;
+  exists: boolean;
+  syncMeta: PortfolioSyncMeta | null;
+  resolvedUserId: string;
+  loadMode: "cache-hit" | "incremental" | "full";
+}> {
   const data = emptyPortfolio();
-  let profileSnapshot = await getDoc(userDocument(userId, PROFILE_COLLECTION, PROFILE_DOC));
+  let profileSnapshot = await trackedGetDoc(userDocument(userId, PROFILE_COLLECTION, PROFILE_DOC), "loadPortfolio:profile");
   let finalUserId = userId;
 
   if (!profileSnapshot.exists() && fallbackUid && fallbackUid !== userId) {
-    const fallbackProfileSnapshot = await getDoc(userDocument(fallbackUid, PROFILE_COLLECTION, PROFILE_DOC));
+    const fallbackProfileSnapshot = await trackedGetDoc(
+      userDocument(fallbackUid, PROFILE_COLLECTION, PROFILE_DOC),
+      "loadPortfolio:fallbackProfile",
+    );
     if (fallbackProfileSnapshot.exists()) {
       profileSnapshot = fallbackProfileSnapshot;
       finalUserId = fallbackUid;
@@ -239,157 +680,212 @@ export async function loadPortfolioFromFirestore(userId: string, fallbackUid?: s
 
   // New user: no profile in Firestore at all — return emptyPortfolio() with seed defaults
   if (!profileSnapshot.exists()) {
-    return { data, exists: false };
+    return { data, exists: false, syncMeta: null, resolvedUserId: finalUserId, loadMode: "full" };
   }
 
-  if (profileSnapshot.exists()) {
-    const profile = profileSnapshot.data();
-    data.profile = {
-      displayName: String(profile.displayName ?? data.profile.displayName),
-      email: String(profile.email ?? data.profile.email),
-      currency: "IDR",
-    };
-    
-    const settings = profile.settings ?? {};
-    const priceServices = settings.priceServices ?? {};
-    const ai = settings.ai ?? {};
-    const dss = settings.dss ?? {};
-    
-    data.settings = {
-      ...data.settings,
-      theme: settings.theme === "light" || settings.theme === "dark" ? settings.theme : undefined,
-      priceServices: {
-        ...data.settings.priceServices,
-        alphaVantageApiKey: String(priceServices.alphaVantageApiKey ?? data.settings.priceServices.alphaVantageApiKey),
-        finnhubApiKey: String(priceServices.finnhubApiKey ?? data.settings.priceServices.finnhubApiKey),
-        metalsDevApiKey: String(priceServices.metalsDevApiKey ?? data.settings.priceServices.metalsDevApiKey),
-        coinGeckoApiKey: String(priceServices.coinGeckoApiKey ?? data.settings.priceServices.coinGeckoApiKey),
-        coinMarketCapApiKey: String(priceServices.coinMarketCapApiKey ?? data.settings.priceServices.coinMarketCapApiKey),
-        twelveDataApiKey: String(priceServices.twelveDataApiKey ?? data.settings.priceServices.twelveDataApiKey),
-        marketTileSymbols: Array.isArray(priceServices.marketTileSymbols)
-          ? priceServices.marketTileSymbols.map(String)
-          : data.settings.priceServices.marketTileSymbols,
-      },
-      weeklyReminderEnabled: Boolean(settings.weeklyReminderEnabled ?? data.settings.weeklyReminderEnabled),
-      ai: {
-        ...data.settings.ai,
-        enabled: Boolean(ai.enabled ?? data.settings.ai.enabled),
-        provider: ["gemini", "claude", "openai", "disabled"].includes(String(ai.provider))
-          ? ai.provider
-          : data.settings.ai.provider,
-        apiKey: String(ai.apiKey ?? data.settings.ai.apiKey),
-        model: String(ai.model ?? data.settings.ai.model),
-        promptTemplate: String(ai.promptTemplate ?? data.settings.ai.promptTemplate),
-      },
-      dss: {
-        ...data.settings.dss,
-        targetAllocations: { ...data.settings.dss.targetAllocations, ...(dss.targetAllocations ?? {}) },
-        rebalanceThresholds: { ...data.settings.dss.rebalanceThresholds, ...(dss.rebalanceThresholds ?? {}) },
-        riskWarningThreshold: Number(dss.riskWarningThreshold ?? data.settings.dss.riskWarningThreshold),
-        rebalanceDimension: dss.rebalanceDimension ? String(dss.rebalanceDimension) : data.settings.dss.rebalanceDimension,
-      },
-      holdingLabels: Array.isArray(settings.holdingLabels)
-        ? settings.holdingLabels.map((l: any) => ({ id: String(l.id), name: String(l.name) }))
-        : data.settings.holdingLabels,
-      mcp: {
-        enabled: Boolean(settings.mcp?.enabled ?? true),
-        apiKey: String(settings.mcp?.apiKey ?? ""),
-      },
-      simulator: normalizeSimulatorSettings(settings.simulator),
-      holdingsColumnOrder: Array.isArray(settings.holdingsColumnOrder)
-        ? settings.holdingsColumnOrder.map(String).map((id: string) => id.trim()).filter(Boolean)
-        : data.settings.holdingsColumnOrder,
-    };
+  const profileData = profileSnapshot.data();
+  const remoteSyncMeta = parseSyncMeta(profileData?.syncMeta);
+  const cached = options?.cachedData ? normalizePortfolioData(options.cachedData) : null;
+  const cachedMeta = options?.cachedSyncMeta ?? null;
+  const sameResolvedUser = !options?.cachedResolvedUserId || options.cachedResolvedUserId === finalUserId;
+  const canUseRevisionCache =
+    !options?.forceFullLoad &&
+    Boolean(cached) &&
+    Boolean(cachedMeta?.revision) &&
+    Boolean(remoteSyncMeta?.revision) &&
+    sameResolvedUser;
 
-    if (
-      data.settings.priceServices.alphaVantageApiKey === "[SECURE]" ||
-      data.settings.priceServices.finnhubApiKey === "[SECURE]" ||
-      data.settings.priceServices.metalsDevApiKey === "[SECURE]" ||
-      data.settings.priceServices.coinGeckoApiKey === "[SECURE]" ||
-      data.settings.priceServices.coinMarketCapApiKey === "[SECURE]" ||
-      data.settings.priceServices.twelveDataApiKey === "[SECURE]" ||
-      data.settings.ai.apiKey === "[SECURE]"
-    ) {
-      try {
-        const secure = await getSecureCredentials("price_service", "main");
-        if (secure) {
-          if (secure.alphaVantageApiKey) data.settings.priceServices.alphaVantageApiKey = secure.alphaVantageApiKey;
-          if (secure.finnhubApiKey) data.settings.priceServices.finnhubApiKey = secure.finnhubApiKey;
-          if (secure.metalsDevApiKey) data.settings.priceServices.metalsDevApiKey = secure.metalsDevApiKey;
-          if (secure.coinGeckoApiKey) data.settings.priceServices.coinGeckoApiKey = secure.coinGeckoApiKey;
-          if (secure.coinMarketCapApiKey) data.settings.priceServices.coinMarketCapApiKey = secure.coinMarketCapApiKey;
-          if (secure.twelveDataApiKey) data.settings.priceServices.twelveDataApiKey = secure.twelveDataApiKey;
-        }
-        const aiSecure = await getSecureCredentials("ai_service", "main");
-        if (aiSecure?.apiKey) data.settings.ai.apiKey = aiSecure.apiKey;
-      } catch (error) {
-        console.warn("Secure credentials unavailable:", error instanceof Error ? error.message : error);
-      }
-    }
-
-    const loadedPriceCreds = priceCredsPayload(data.settings.priceServices);
-    if (Object.values(loadedPriceCreds).some((val) => val && val !== "[SECURE]")) {
-      lastSavedPriceCreds.set(userId, JSON.stringify(loadedPriceCreds));
-    }
-    if (data.settings.ai.apiKey && data.settings.ai.apiKey !== "[SECURE]") {
-      lastSavedAiCreds.set(userId, data.settings.ai.apiKey);
-    }
+  // 1. Cache-Hit Fast Path: revision matches remote — 1 read total!
+  if (canUseRevisionCache && remoteSyncMeta!.revision === cachedMeta!.revision) {
+    const cachedClone = normalizePortfolioData(cached!);
+    await resolveProfileCredentials(cachedClone, userId);
+    return {
+      data: cachedClone,
+      exists: true,
+      syncMeta: remoteSyncMeta,
+      resolvedUserId: finalUserId,
+      loadMode: "cache-hit",
+    };
   }
 
-  const holdingLabels = getHoldingLabels(data.settings);
-  const activeMasterKeys = ["assets", "platforms", ...holdingLabels.map((l) => l.id)];
+  // 2. Incremental Delta Path: only fetch domains whose revision changed since last sync
+  if (canUseRevisionCache && remoteSyncMeta!.revision !== cachedMeta!.revision) {
+    const incrementalData = normalizePortfolioData(cached!);
+    const domainChanged = (domain: PortfolioSyncDomain) => {
+      const remoteDomRev = remoteSyncMeta!.domains[domain];
+      const cachedDomRev = cachedMeta!.domains[domain];
+      return !remoteDomRev || !cachedDomRev || remoteDomRev !== cachedDomRev;
+    };
 
-  const masterEntries = await Promise.all(
-    activeMasterKeys.map(async (key) => {
-      const colName = masterCollections[key] || `aegis_custom_${key}`;
-      const snapshot = await getDocs(query(userCollection(finalUserId, colName), orderBy("name")));
-      const items = snapshot.docs.map((item) => masterFromDoc(item.id, item.data()));
-      // Fallback to seed defaults if Firestore collection is empty
-      if (items.length === 0 && (data.masters as any)[key] && (data.masters as any)[key].length > 0) {
-        return [key, (data.masters as any)[key]] as const;
-      }
-      return [key, items] as const;
-    }),
-  );
-  data.masters = {} as any;
-  masterEntries.forEach(([key, items]) => {
-    data.masters[key] = items;
-  });
+    if (domainChanged("profile")) {
+      applyProfileSnapshotToData(incrementalData, profileData);
+    }
+    await resolveProfileCredentials(incrementalData, userId);
 
-  const holdingsSnapshot = await getDocs(query(userCollection(finalUserId, HOLDINGS_COLLECTION), orderBy("asset")));
-  data.holdings = holdingsSnapshot.docs.map((item) => holdingFromDoc(item.id, item.data()));
+    const tasks: Array<Promise<void>> = [];
 
-  const snapshotsSnapshot = await getDocs(query(userCollection(finalUserId, SNAPSHOTS_COLLECTION), orderBy("date")));
-  data.snapshots = await Promise.all(
-    snapshotsSnapshot.docs.map(async (snapshotDoc) => {
-      const snapshotData = snapshotDoc.data();
-      const linesSnapshot = await getDocs(
-        collection(userDocument(finalUserId, SNAPSHOTS_COLLECTION, snapshotDoc.id), HOLDING_SNAPSHOTS_COLLECTION),
+    if (domainChanged("masters")) {
+      tasks.push(
+        loadMastersFromFirestore(finalUserId, incrementalData).then((masters) => {
+          incrementalData.masters = masters;
+        }),
       );
-      const lines = linesSnapshot.docs.map((line) => lineFromDoc(line.id, line.data()));
-      return {
-        id: snapshotDoc.id,
-        date: String(snapshotData.date ?? ""),
-        notes: String(snapshotData.notes ?? ""),
-        totalValue: Number(snapshotData.totalValue ?? lines.reduce((sum, line) => sum + line.value, 0)),
-        lines,
-      };
-    }),
+    }
+
+    if (domainChanged("holdings")) {
+      tasks.push(
+        trackedGetDocs(
+          query(userCollection(finalUserId, HOLDINGS_COLLECTION), orderBy("asset")),
+          "loadPortfolio:holdings",
+        ).then((holdingsSnapshot) => {
+          incrementalData.holdings = holdingsSnapshot.docs.map((item) => holdingFromDoc(item.id, item.data()));
+        }),
+      );
+    }
+
+    if (domainChanged("snapshots")) {
+      tasks.push(
+        loadSnapshotsOptimized(finalUserId).then((snapshots) => {
+          incrementalData.snapshots = snapshots;
+        }),
+      );
+    }
+
+    if (domainChanged("autoPortfolio")) {
+      tasks.push(
+        Promise.all([
+          trackedGetDocs(
+            query(userCollection(finalUserId, AUTO_CONNECTIONS_COLLECTION), orderBy("platform")),
+            "loadPortfolio:autoConnections",
+          ),
+          trackedGetDocs(
+            query(userCollection(finalUserId, AUTO_ASSETS_COLLECTION), orderBy("symbol")),
+            "loadPortfolio:autoAssets",
+          ),
+        ]).then(([connectionsSnapshot, autoAssetsSnapshot]) => {
+          incrementalData.autoPortfolio.connections = connectionsSnapshot.docs.map((item) =>
+            connectionFromDoc(item.id, item.data()),
+          );
+          incrementalData.autoPortfolio.assets = autoAssetsSnapshot.docs.map((item) =>
+            autoAssetFromDoc(item.id, item.data()),
+          );
+        }),
+      );
+    }
+
+    if (domainChanged("cashflow")) {
+      tasks.push(
+        Promise.all([
+          trackedGetDocs(
+            query(userCollection(finalUserId, INCOME_SOURCES_COLLECTION), orderBy("name")),
+            "loadPortfolio:incomeSources",
+          ),
+          trackedGetDocs(
+            query(userCollection(finalUserId, EXPENSE_CATEGORIES_COLLECTION), orderBy("name")),
+            "loadPortfolio:expenseCategories",
+          ),
+          trackedGetDocs(userCollection(finalUserId, CASHFLOW_RECORDS_COLLECTION), "loadPortfolio:cashflowRecords"),
+        ]).then(([incomeSourcesSnapshot, expenseCategoriesSnapshot, cashflowRecordsSnapshot]) => {
+          incrementalData.cashflow.incomeSources = incomeSourcesSnapshot.docs.map((item) =>
+            incomeSourceFromDoc(item.id, item.data()),
+          );
+          incrementalData.cashflow.expenseCategories = expenseCategoriesSnapshot.docs.map((item) =>
+            expenseCategoryFromDoc(item.id, item.data()),
+          );
+          const sortedRecords = cashflowRecordsSnapshot.docs.map((item) => cashflowRecordFromDoc(item.id, item.data()));
+          sortedRecords.sort((a, b) => (a.year !== b.year ? a.year - b.year : a.month - b.month));
+          incrementalData.cashflow.records = sortedRecords;
+        }),
+      );
+    }
+
+    if (domainChanged("shareTokens")) {
+      tasks.push(
+        trackedGetDocs(
+          query(userCollection(finalUserId, SHARE_TOKENS_COLLECTION), orderBy("createdAt")),
+          "loadPortfolio:shareTokens",
+        ).then((shareTokensSnapshot) => {
+          incrementalData.shareTokens = shareTokensSnapshot.docs.map((item) => {
+            const token = item.data();
+            return {
+              token: item.id,
+              label: String(token.label ?? "Read-only share link"),
+              createdAt: String(token.createdAt ?? ""),
+              expiresAt: token.expiresAt ? String(token.expiresAt) : undefined,
+              active: Boolean(token.active ?? true),
+              hideValues: Boolean(token.hideValues ?? false),
+              lastPublishedAt: token.lastPublishedAt ? String(token.lastPublishedAt) : undefined,
+            };
+          });
+        }),
+      );
+    }
+
+    await Promise.all(tasks);
+
+    return {
+      data: normalizePortfolioData(incrementalData),
+      exists: true,
+      syncMeta: remoteSyncMeta,
+      resolvedUserId: finalUserId,
+      loadMode: "incremental",
+    };
+  }
+
+  // 3. Full Load Path
+  applyProfileSnapshotToData(data, profileData);
+  await resolveProfileCredentials(data, userId);
+
+  const [
+    masters,
+    holdingsSnapshot,
+    snapshots,
+    connectionsSnapshot,
+    autoAssetsSnapshot,
+    incomeSourcesSnapshot,
+    expenseCategoriesSnapshot,
+    cashflowRecordsSnapshot,
+    shareTokensSnapshot,
+  ] = await Promise.all([
+    loadMastersFromFirestore(finalUserId, data),
+    trackedGetDocs(
+      query(userCollection(finalUserId, HOLDINGS_COLLECTION), orderBy("asset")),
+      "loadPortfolio:holdings",
+    ),
+    loadSnapshotsOptimized(finalUserId),
+    trackedGetDocs(
+      query(userCollection(finalUserId, AUTO_CONNECTIONS_COLLECTION), orderBy("platform")),
+      "loadPortfolio:autoConnections",
+    ),
+    trackedGetDocs(
+      query(userCollection(finalUserId, AUTO_ASSETS_COLLECTION), orderBy("symbol")),
+      "loadPortfolio:autoAssets",
+    ),
+    trackedGetDocs(
+      query(userCollection(finalUserId, INCOME_SOURCES_COLLECTION), orderBy("name")),
+      "loadPortfolio:incomeSources",
+    ),
+    trackedGetDocs(
+      query(userCollection(finalUserId, EXPENSE_CATEGORIES_COLLECTION), orderBy("name")),
+      "loadPortfolio:expenseCategories",
+    ),
+    trackedGetDocs(userCollection(finalUserId, CASHFLOW_RECORDS_COLLECTION), "loadPortfolio:cashflowRecords"),
+    trackedGetDocs(
+      query(userCollection(finalUserId, SHARE_TOKENS_COLLECTION), orderBy("createdAt")),
+      "loadPortfolio:shareTokens",
+    ),
+  ]);
+
+  data.masters = masters;
+  data.holdings = holdingsSnapshot.docs.map((item) => holdingFromDoc(item.id, item.data()));
+  data.snapshots = snapshots;
+  data.autoPortfolio.connections = connectionsSnapshot.docs.map((item) => connectionFromDoc(item.id, item.data()));
+  data.autoPortfolio.assets = autoAssetsSnapshot.docs.map((item) => autoAssetFromDoc(item.id, item.data()));
+  data.cashflow.incomeSources = incomeSourcesSnapshot.docs.map((item) => incomeSourceFromDoc(item.id, item.data()));
+  data.cashflow.expenseCategories = expenseCategoriesSnapshot.docs.map((item) =>
+    expenseCategoryFromDoc(item.id, item.data()),
   );
 
-  const connectionsSnapshot = await getDocs(query(userCollection(finalUserId, AUTO_CONNECTIONS_COLLECTION), orderBy("platform")));
-  data.autoPortfolio.connections = connectionsSnapshot.docs.map((item) => connectionFromDoc(item.id, item.data()));
-
-  const autoAssetsSnapshot = await getDocs(query(userCollection(finalUserId, AUTO_ASSETS_COLLECTION), orderBy("symbol")));
-  data.autoPortfolio.assets = autoAssetsSnapshot.docs.map((item) => autoAssetFromDoc(item.id, item.data()));
-
-  const incomeSourcesSnapshot = await getDocs(query(userCollection(finalUserId, INCOME_SOURCES_COLLECTION), orderBy("name")));
-  data.cashflow.incomeSources = incomeSourcesSnapshot.docs.map((item) => incomeSourceFromDoc(item.id, item.data()));
-
-  const expenseCategoriesSnapshot = await getDocs(query(userCollection(finalUserId, EXPENSE_CATEGORIES_COLLECTION), orderBy("name")));
-  data.cashflow.expenseCategories = expenseCategoriesSnapshot.docs.map((item) => expenseCategoryFromDoc(item.id, item.data()));
-
-  const cashflowRecordsSnapshot = await getDocs(userCollection(finalUserId, CASHFLOW_RECORDS_COLLECTION));
   const sortedRecords = cashflowRecordsSnapshot.docs.map((item) => cashflowRecordFromDoc(item.id, item.data()));
   sortedRecords.sort((a, b) => {
     if (a.year !== b.year) return a.year - b.year;
@@ -397,7 +893,6 @@ export async function loadPortfolioFromFirestore(userId: string, fallbackUid?: s
   });
   data.cashflow.records = sortedRecords;
 
-  const shareTokensSnapshot = await getDocs(query(userCollection(finalUserId, SHARE_TOKENS_COLLECTION), orderBy("createdAt")));
   data.shareTokens = shareTokensSnapshot.docs.map((item) => {
     const token = item.data();
     return {
@@ -411,7 +906,32 @@ export async function loadPortfolioFromFirestore(userId: string, fallbackUid?: s
     };
   });
 
-  return { data: normalizePortfolioData(data), exists: true };
+  let resolvedSyncMeta = remoteSyncMeta;
+  if (!resolvedSyncMeta && typeof window !== "undefined") {
+    const guard = evaluateQuotaGuard({ op: "write", count: 1 });
+    if (!guard.isBlocked && guard.exceededMetrics.length === 0) {
+      const initialSyncMeta = nextSyncMetaForDomains(null, ALL_SYNC_DOMAINS);
+      try {
+        await trackedSetDoc(
+          userDocument(finalUserId, PROFILE_COLLECTION, PROFILE_DOC),
+          { syncMeta: initialSyncMeta },
+          "loadPortfolio:initSyncMeta",
+          { merge: true },
+        );
+        resolvedSyncMeta = initialSyncMeta;
+      } catch {
+        // Non-fatal: next save will initialize syncMeta
+      }
+    }
+  }
+
+  return {
+    data: normalizePortfolioData(data),
+    exists: true,
+    syncMeta: resolvedSyncMeta,
+    resolvedUserId: finalUserId,
+    loadMode: "full",
+  };
 }
 
 const lastSavedPriceCreds = new Map<string, string>();
@@ -464,11 +984,11 @@ function prepareProfilePayload(userId: string, normalizedData: PortfolioData) {
     ...normalizedData.settings,
     priceServices: {
       ...normalizedData.settings.priceServices,
-      alphaVantageApiKey: "[SECURE]",
-      finnhubApiKey: "[SECURE]",
-      metalsDevApiKey: "[SECURE]",
-      coinGeckoApiKey: "[SECURE]",
-      coinMarketCapApiKey: "[SECURE]",
+      alphaVantageApiKey: normalizedData.settings.priceServices.alphaVantageApiKey ? "[SECURE]" : "",
+      finnhubApiKey: normalizedData.settings.priceServices.finnhubApiKey ? "[SECURE]" : "",
+      metalsDevApiKey: normalizedData.settings.priceServices.metalsDevApiKey ? "[SECURE]" : "",
+      coinGeckoApiKey: normalizedData.settings.priceServices.coinGeckoApiKey ? "[SECURE]" : "",
+      coinMarketCapApiKey: normalizedData.settings.priceServices.coinMarketCapApiKey ? "[SECURE]" : "",
       twelveDataApiKey: normalizedData.settings.priceServices.twelveDataApiKey ? "[SECURE]" : "",
     },
     ai: {
@@ -501,32 +1021,46 @@ function prepareProfilePayload(userId: string, normalizedData: PortfolioData) {
     ...normalizedData.profile,
     currency: "IDR",
     settings: secureSettings,
-  });
+  }) as Record<string, unknown>;
   cleaned.updatedAt = serverTimestamp();
   return cleaned;
 }
 
-export async function saveProfileAndSettingsToFirestore(userId: string, data: PortfolioData) {
+export async function saveProfileAndSettingsToFirestore(
+  userId: string,
+  data: PortfolioData,
+  currentSyncMeta?: PortfolioSyncMeta | null,
+): Promise<PortfolioSyncMeta> {
+  assertFirestoreAllowed("write", 1, "saveProfile");
   const normalizedData = normalizePortfolioData(data);
+  const nextSyncMeta = nextSyncMetaForDomains(currentSyncMeta, ["profile"]);
   const payload = prepareProfilePayload(userId, normalizedData);
-  await setDoc(userDocument(userId, PROFILE_COLLECTION, PROFILE_DOC), payload, { merge: true });
+  payload.syncMeta = nextSyncMeta;
+  await trackedSetDoc(userDocument(userId, PROFILE_COLLECTION, PROFILE_DOC), payload, "saveProfile", { merge: true });
+  return nextSyncMeta;
 }
 
-export async function savePortfolioToFirestore(userId: string, data: PortfolioData, previousData?: PortfolioData) {
+export async function savePortfolioToFirestore(
+  userId: string,
+  data: PortfolioData,
+  previousData?: PortfolioData,
+  currentSyncMeta?: PortfolioSyncMeta | null,
+): Promise<PortfolioSyncMeta | null> {
   const normalizedData = normalizePortfolioData(data);
   const writeOps: Array<(batch: WriteBatch) => void> = [];
 
   if (previousData) {
     const normalizedPrev = normalizePortfolioData(previousData);
+    const changedDomains = new Set<PortfolioSyncDomain>();
+    let profilePayload: Record<string, unknown> | null = null;
 
     if (
       JSON.stringify(normalizedPrev.profile) !== JSON.stringify(normalizedData.profile) ||
       JSON.stringify(normalizedPrev.settings) !== JSON.stringify(normalizedData.settings)
     ) {
-      const profilePayload = prepareProfilePayload(userId, normalizedData);
-      writeOps.push((batch) => {
-        batch.set(userDocument(userId, PROFILE_COLLECTION, PROFILE_DOC), profilePayload, { merge: true });
-      });
+      assertFirestoreAllowed("write", 1, "savePortfolio:profile");
+      changedDomains.add("profile");
+      profilePayload = prepareProfilePayload(userId, normalizedData);
     }
 
     const prevLabels = getHoldingLabels(normalizedPrev.settings);
@@ -535,6 +1069,7 @@ export async function savePortfolioToFirestore(userId: string, data: PortfolioDa
       new Set(["assets", "platforms", ...prevLabels.map((l) => l.id), ...nextLabels.map((l) => l.id)]),
     );
 
+    const beforeMastersLen = writeOps.length;
     allMasterKeys.forEach((key) => {
       const colName = masterCollections[key] || `aegis_custom_${key}`;
       diffFlatCollectionOps(
@@ -547,7 +1082,11 @@ export async function savePortfolioToFirestore(userId: string, data: PortfolioDa
         writeOps,
       );
     });
+    if (writeOps.length > beforeMastersLen) {
+      changedDomains.add("masters");
+    }
 
+    const beforeHoldingsLen = writeOps.length;
     diffFlatCollectionOps(
       userId,
       HOLDINGS_COLLECTION,
@@ -557,69 +1096,103 @@ export async function savePortfolioToFirestore(userId: string, data: PortfolioDa
       (item) => cleanRecord(item),
       writeOps,
     );
+    if (writeOps.length > beforeHoldingsLen) {
+      changedDomains.add("holdings");
+    }
 
     if (JSON.stringify(normalizedPrev.snapshots) !== JSON.stringify(normalizedData.snapshots)) {
+      const beforeSnapshotsLen = writeOps.length;
       const prevSnapMap = new Map(normalizedPrev.snapshots.map((s) => [s.id, s]));
       const nextSnapMap = new Map(normalizedData.snapshots.map((s) => [s.id, s]));
+      const userLegacyIds = legacySnapshotIdsByUser.get(userId);
 
       prevSnapMap.forEach((prevSnap, snapId) => {
         if (!nextSnapMap.has(snapId)) {
-          prevSnap.lines.forEach((line) => {
-            writeOps.push((batch) =>
-              batch.delete(doc(userDocument(userId, SNAPSHOTS_COLLECTION, snapId), HOLDING_SNAPSHOTS_COLLECTION, line.holdingId)),
-            );
-          });
+          if (userLegacyIds?.has(snapId)) {
+            prevSnap.lines.forEach((line) => {
+              writeOps.push((batch) =>
+                batch.delete(doc(userDocument(userId, SNAPSHOTS_COLLECTION, snapId), HOLDING_SNAPSHOTS_COLLECTION, line.holdingId)),
+              );
+            });
+            userLegacyIds.delete(snapId);
+          }
           writeOps.push((batch) => batch.delete(userDocument(userId, SNAPSHOTS_COLLECTION, snapId)));
         }
       });
 
       nextSnapMap.forEach((nextSnap, snapId) => {
         const prevSnap = prevSnapMap.get(snapId);
-        if (
-          !prevSnap ||
-          prevSnap.date !== nextSnap.date ||
-          prevSnap.notes !== nextSnap.notes ||
-          prevSnap.totalValue !== nextSnap.totalValue
-        ) {
+        const snapChanged = !prevSnap || JSON.stringify(prevSnap) !== JSON.stringify(nextSnap);
+        if (!snapChanged) return;
+
+        if (canEmbedSnapshotLines(nextSnap.lines)) {
           writeOps.push((batch) =>
             batch.set(userDocument(userId, SNAPSHOTS_COLLECTION, snapId), {
               id: nextSnap.id,
               date: nextSnap.date,
               notes: nextSnap.notes,
               totalValue: nextSnap.totalValue,
+              holdingsCount: nextSnap.lines.length,
+              linesFormat: "embedded",
+              lines: serializeSnapshotLines(nextSnap.lines),
               updatedAt: serverTimestamp(),
             }),
           );
+          userLegacyIds?.delete(snapId);
+        } else {
+          if (
+            !prevSnap ||
+            prevSnap.date !== nextSnap.date ||
+            prevSnap.notes !== nextSnap.notes ||
+            prevSnap.totalValue !== nextSnap.totalValue
+          ) {
+            writeOps.push((batch) =>
+              batch.set(userDocument(userId, SNAPSHOTS_COLLECTION, snapId), {
+                id: nextSnap.id,
+                date: nextSnap.date,
+                notes: nextSnap.notes,
+                totalValue: nextSnap.totalValue,
+                holdingsCount: nextSnap.lines.length,
+                linesFormat: "subcollection",
+                updatedAt: serverTimestamp(),
+              }),
+            );
+          }
+
+          const prevLinesMap = new Map((prevSnap?.lines ?? []).map((l) => [l.holdingId, l]));
+          const nextLinesMap = new Map(nextSnap.lines.map((l) => [l.holdingId, l]));
+
+          prevLinesMap.forEach((_line, holdingId) => {
+            if (!nextLinesMap.has(holdingId)) {
+              writeOps.push((batch) =>
+                batch.delete(doc(userDocument(userId, SNAPSHOTS_COLLECTION, snapId), HOLDING_SNAPSHOTS_COLLECTION, holdingId)),
+              );
+            }
+          });
+
+          nextLinesMap.forEach((line, holdingId) => {
+            const prevLine = prevLinesMap.get(holdingId);
+            if (!prevLine || JSON.stringify(prevLine) !== JSON.stringify(line)) {
+              writeOps.push((batch) =>
+                batch.set(
+                  doc(userDocument(userId, SNAPSHOTS_COLLECTION, snapId), HOLDING_SNAPSHOTS_COLLECTION, holdingId),
+                  {
+                    ...line,
+                    updatedAt: serverTimestamp(),
+                  },
+                ),
+              );
+            }
+          });
         }
-
-        const prevLinesMap = new Map((prevSnap?.lines ?? []).map((l) => [l.holdingId, l]));
-        const nextLinesMap = new Map(nextSnap.lines.map((l) => [l.holdingId, l]));
-
-        prevLinesMap.forEach((_line, holdingId) => {
-          if (!nextLinesMap.has(holdingId)) {
-            writeOps.push((batch) =>
-              batch.delete(doc(userDocument(userId, SNAPSHOTS_COLLECTION, snapId), HOLDING_SNAPSHOTS_COLLECTION, holdingId)),
-            );
-          }
-        });
-
-        nextLinesMap.forEach((line, holdingId) => {
-          const prevLine = prevLinesMap.get(holdingId);
-          if (!prevLine || JSON.stringify(prevLine) !== JSON.stringify(line)) {
-            writeOps.push((batch) =>
-              batch.set(
-                doc(userDocument(userId, SNAPSHOTS_COLLECTION, snapId), HOLDING_SNAPSHOTS_COLLECTION, holdingId),
-                {
-                  ...line,
-                  updatedAt: serverTimestamp(),
-                },
-              ),
-            );
-          }
-        });
       });
+
+      if (writeOps.length > beforeSnapshotsLen) {
+        changedDomains.add("snapshots");
+      }
     }
 
+    const beforeAutoLen = writeOps.length;
     diffFlatCollectionOps(
       userId,
       AUTO_CONNECTIONS_COLLECTION,
@@ -639,7 +1212,11 @@ export async function savePortfolioToFirestore(userId: string, data: PortfolioDa
       (item) => cleanRecord(item),
       writeOps,
     );
+    if (writeOps.length > beforeAutoLen) {
+      changedDomains.add("autoPortfolio");
+    }
 
+    const beforeCashflowLen = writeOps.length;
     diffFlatCollectionOps(
       userId,
       INCOME_SOURCES_COLLECTION,
@@ -669,7 +1246,11 @@ export async function savePortfolioToFirestore(userId: string, data: PortfolioDa
       (item) => cleanRecord(item),
       writeOps,
     );
+    if (writeOps.length > beforeCashflowLen) {
+      changedDomains.add("cashflow");
+    }
 
+    const beforeShareLen = writeOps.length;
     diffFlatCollectionOps(
       userId,
       SHARE_TOKENS_COLLECTION,
@@ -679,17 +1260,38 @@ export async function savePortfolioToFirestore(userId: string, data: PortfolioDa
       (item) => cleanRecord({ id: item.token, ...item }),
       writeOps,
     );
-
-    if (writeOps.length > 0) {
-      await commitBatches(writeOps);
+    if (writeOps.length > beforeShareLen) {
+      changedDomains.add("shareTokens");
     }
-    return;
+
+    if (writeOps.length === 0 && !profilePayload) {
+      return currentSyncMeta ?? null;
+    }
+
+    const nextSyncMeta = nextSyncMetaForDomains(currentSyncMeta, Array.from(changedDomains));
+    if (profilePayload) {
+      profilePayload.syncMeta = nextSyncMeta;
+      const finalProfilePayload = profilePayload;
+      writeOps.push((batch) => {
+        batch.set(userDocument(userId, PROFILE_COLLECTION, PROFILE_DOC), finalProfilePayload, { merge: true });
+      });
+    } else {
+      writeOps.push((batch) => {
+        batch.set(userDocument(userId, PROFILE_COLLECTION, PROFILE_DOC), { syncMeta: nextSyncMeta }, { merge: true });
+      });
+    }
+
+    await commitBatches(writeOps, "savePortfolioDiff");
+    return nextSyncMeta;
   }
 
+  assertFirestoreAllowed("write", 1, "overwritePortfolio:profile");
+  const nextSyncMeta = nextSyncMetaForDomains(currentSyncMeta, ALL_SYNC_DOMAINS);
   const profilePayload = prepareProfilePayload(userId, normalizedData);
+  profilePayload.syncMeta = nextSyncMeta;
 
   writeOps.push((batch) => {
-    batch.set(userDocument(userId, PROFILE_COLLECTION, PROFILE_DOC), profilePayload);
+    batch.set(userDocument(userId, PROFILE_COLLECTION, PROFILE_DOC), profilePayload, { merge: true });
   });
 
   const holdingLabels = getHoldingLabels(normalizedData.settings);
@@ -698,7 +1300,7 @@ export async function savePortfolioToFirestore(userId: string, data: PortfolioDa
   const existingMasterDocs = await Promise.all(
     activeMasterKeys.map(async (key) => {
       const colName = masterCollections[key] || `aegis_custom_${key}`;
-      const snapshot = await getDocs(userCollection(userId, colName));
+      const snapshot = await trackedGetDocs(userCollection(userId, colName), `overwritePortfolio:scanMaster:${key}`);
       return [key, snapshot.docs] as const;
     }),
   );
@@ -713,7 +1315,7 @@ export async function savePortfolioToFirestore(userId: string, data: PortfolioDa
   });
 
   const nextHoldingIds = new Set(normalizedData.holdings.map((h) => h.id));
-  const existingHoldings = await getDocs(userCollection(userId, HOLDINGS_COLLECTION));
+  const existingHoldings = await trackedGetDocs(userCollection(userId, HOLDINGS_COLLECTION), "overwritePortfolio:scanHoldings");
   existingHoldings.docs.forEach((item) => {
     if (!nextHoldingIds.has(item.id)) {
       writeOps.push((batch) => batch.delete(userDocument(userId, HOLDINGS_COLLECTION, item.id)));
@@ -721,21 +1323,26 @@ export async function savePortfolioToFirestore(userId: string, data: PortfolioDa
   });
 
   const nextSnapshotMap = new Map(normalizedData.snapshots.map((s) => [s.id, s]));
-  const existingSnapshots = await getDocs(userCollection(userId, SNAPSHOTS_COLLECTION));
+  const existingSnapshots = await trackedGetDocs(userCollection(userId, SNAPSHOTS_COLLECTION), "overwritePortfolio:scanSnapshots");
   await Promise.all(
     existingSnapshots.docs.map(async (snapshotDoc) => {
+      const snapData = snapshotDoc.data();
       const nextSnap = nextSnapshotMap.get(snapshotDoc.id);
-      const nextLineIds = new Set((nextSnap?.lines ?? []).map((l) => l.holdingId));
-      const linesSnapshot = await getDocs(
-        collection(userDocument(userId, SNAPSHOTS_COLLECTION, snapshotDoc.id), HOLDING_SNAPSHOTS_COLLECTION),
-      );
-      linesSnapshot.docs.forEach((line) => {
-        if (!nextSnap || !nextLineIds.has(line.id)) {
-          writeOps.push((batch) =>
-            batch.delete(doc(userDocument(userId, SNAPSHOTS_COLLECTION, snapshotDoc.id), HOLDING_SNAPSHOTS_COLLECTION, line.id)),
-          );
-        }
-      });
+      const isEmbedded = extractEmbeddedSnapshotLines(snapData.lines) !== null;
+      if (!isEmbedded) {
+        const nextLineIds = new Set((nextSnap?.lines ?? []).map((l) => l.holdingId));
+        const linesSnapshot = await trackedGetDocs(
+          collection(userDocument(userId, SNAPSHOTS_COLLECTION, snapshotDoc.id), HOLDING_SNAPSHOTS_COLLECTION),
+          "overwritePortfolio:scanSnapshotLines",
+        );
+        linesSnapshot.docs.forEach((line) => {
+          if (!nextSnap || !nextLineIds.has(line.id) || canEmbedSnapshotLines(nextSnap.lines)) {
+            writeOps.push((batch) =>
+              batch.delete(doc(userDocument(userId, SNAPSHOTS_COLLECTION, snapshotDoc.id), HOLDING_SNAPSHOTS_COLLECTION, line.id)),
+            );
+          }
+        });
+      }
       if (!nextSnap) {
         writeOps.push((batch) => batch.delete(userDocument(userId, SNAPSHOTS_COLLECTION, snapshotDoc.id)));
       }
@@ -752,7 +1359,7 @@ export async function savePortfolioToFirestore(userId: string, data: PortfolioDa
   ];
 
   for (const [collectionName, nextIds] of collectionNextIds) {
-    const existingDocs = await getDocs(userCollection(userId, collectionName));
+    const existingDocs = await trackedGetDocs(userCollection(userId, collectionName), `overwritePortfolio:scan:${collectionName}`);
     existingDocs.docs.forEach((item) => {
       if (!nextIds.has(item.id)) {
         writeOps.push((batch) => batch.delete(userDocument(userId, collectionName, item.id)));
@@ -773,26 +1380,43 @@ export async function savePortfolioToFirestore(userId: string, data: PortfolioDa
   });
 
   normalizedData.snapshots.forEach((snapshot) => {
-    writeOps.push((batch) =>
-      batch.set(userDocument(userId, SNAPSHOTS_COLLECTION, snapshot.id), {
-        id: snapshot.id,
-        date: snapshot.date,
-        notes: snapshot.notes,
-        totalValue: snapshot.totalValue,
-        updatedAt: serverTimestamp(),
-      }),
-    );
-    snapshot.lines.forEach((line) => {
+    if (canEmbedSnapshotLines(snapshot.lines)) {
       writeOps.push((batch) =>
-        batch.set(
-          doc(userDocument(userId, SNAPSHOTS_COLLECTION, snapshot.id), HOLDING_SNAPSHOTS_COLLECTION, line.holdingId),
-          {
-            ...line,
-            updatedAt: serverTimestamp(),
-          },
-        ),
+        batch.set(userDocument(userId, SNAPSHOTS_COLLECTION, snapshot.id), {
+          id: snapshot.id,
+          date: snapshot.date,
+          notes: snapshot.notes,
+          totalValue: snapshot.totalValue,
+          holdingsCount: snapshot.lines.length,
+          linesFormat: "embedded",
+          lines: serializeSnapshotLines(snapshot.lines),
+          updatedAt: serverTimestamp(),
+        }),
       );
-    });
+    } else {
+      writeOps.push((batch) =>
+        batch.set(userDocument(userId, SNAPSHOTS_COLLECTION, snapshot.id), {
+          id: snapshot.id,
+          date: snapshot.date,
+          notes: snapshot.notes,
+          totalValue: snapshot.totalValue,
+          holdingsCount: snapshot.lines.length,
+          linesFormat: "subcollection",
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      snapshot.lines.forEach((line) => {
+        writeOps.push((batch) =>
+          batch.set(
+            doc(userDocument(userId, SNAPSHOTS_COLLECTION, snapshot.id), HOLDING_SNAPSHOTS_COLLECTION, line.holdingId),
+            {
+              ...line,
+              updatedAt: serverTimestamp(),
+            },
+          ),
+        );
+      });
+    }
   });
 
   normalizedData.autoPortfolio.connections.forEach((connection) => {
@@ -819,7 +1443,8 @@ export async function savePortfolioToFirestore(userId: string, data: PortfolioDa
     writeOps.push((batch) => batch.set(userDocument(userId, SHARE_TOKENS_COLLECTION, token.token), cleanRecord({ id: token.token, ...token })));
   });
 
-  await commitBatches(writeOps);
+  await commitBatches(writeOps, "overwritePortfolio");
+  return nextSyncMeta;
 }
 
 export async function deleteAllUserData(userId: string) {
@@ -827,7 +1452,7 @@ export async function deleteAllUserData(userId: string) {
 
   // Delete profile
   const profileRef = userDocument(userId, PROFILE_COLLECTION, PROFILE_DOC);
-  const profileSnap = await getDoc(profileRef);
+  const profileSnap = await trackedGetDoc(profileRef, "deleteAllUserData:profile");
   if (profileSnap.exists()) {
     writeOps.push((batch) => batch.delete(profileRef));
   }
@@ -835,30 +1460,34 @@ export async function deleteAllUserData(userId: string) {
   // Delete all master data collections
   const holdingLabels = Object.values(masterCollections);
   for (const colName of holdingLabels) {
-    const snapshot = await getDocs(userCollection(userId, colName));
+    const snapshot = await trackedGetDocs(userCollection(userId, colName), `deleteAllUserData:${colName}`);
     snapshot.docs.forEach((item) => {
       writeOps.push((batch) => batch.delete(userDocument(userId, colName, item.id)));
     });
   }
 
   // Delete holdings
-  const holdingsSnap = await getDocs(userCollection(userId, HOLDINGS_COLLECTION));
+  const holdingsSnap = await trackedGetDocs(userCollection(userId, HOLDINGS_COLLECTION), "deleteAllUserData:holdings");
   holdingsSnap.docs.forEach((item) => {
     writeOps.push((batch) => batch.delete(userDocument(userId, HOLDINGS_COLLECTION, item.id)));
   });
 
-  // Delete snapshots + nested holding snapshots
-  const snapshotsSnap = await getDocs(userCollection(userId, SNAPSHOTS_COLLECTION));
+  // Delete snapshots + nested holding snapshots (only read subcollection if legacy)
+  const snapshotsSnap = await trackedGetDocs(userCollection(userId, SNAPSHOTS_COLLECTION), "deleteAllUserData:snapshots");
   await Promise.all(
     snapshotsSnap.docs.map(async (snapshotDoc) => {
-      const linesSnap = await getDocs(
-        collection(userDocument(userId, SNAPSHOTS_COLLECTION, snapshotDoc.id), HOLDING_SNAPSHOTS_COLLECTION),
-      );
-      linesSnap.docs.forEach((line) => {
-        writeOps.push((batch) =>
-          batch.delete(doc(userDocument(userId, SNAPSHOTS_COLLECTION, snapshotDoc.id), HOLDING_SNAPSHOTS_COLLECTION, line.id)),
+      const snapData = snapshotDoc.data();
+      if (snapData.linesFormat !== "embedded" && !Array.isArray(snapData.lines)) {
+        const linesSnap = await trackedGetDocs(
+          collection(userDocument(userId, SNAPSHOTS_COLLECTION, snapshotDoc.id), HOLDING_SNAPSHOTS_COLLECTION),
+          "deleteAllUserData:snapshotLines",
         );
-      });
+        linesSnap.docs.forEach((line) => {
+          writeOps.push((batch) =>
+            batch.delete(doc(userDocument(userId, SNAPSHOTS_COLLECTION, snapshotDoc.id), HOLDING_SNAPSHOTS_COLLECTION, line.id)),
+          );
+        });
+      }
       writeOps.push((batch) => batch.delete(userDocument(userId, SNAPSHOTS_COLLECTION, snapshotDoc.id)));
     }),
   );
@@ -873,13 +1502,13 @@ export async function deleteAllUserData(userId: string) {
     SHARE_TOKENS_COLLECTION,
     BACKUPS_COLLECTION,
   ]) {
-    const snap = await getDocs(userCollection(userId, collectionName));
+    const snap = await trackedGetDocs(userCollection(userId, collectionName), `deleteAllUserData:${collectionName}`);
     snap.docs.forEach((item) => {
       writeOps.push((batch) => batch.delete(userDocument(userId, collectionName, item.id)));
     });
   }
 
-  await commitBatches(writeOps);
+  await commitBatches(writeOps, "deleteAllUserData");
 }
 
 export type CloudBackupMeta = {
@@ -938,23 +1567,28 @@ export async function createCloudBackup(
     masterAssets: (sanitized.masters.assets ?? []).length,
   };
 
-  await setDoc(userDocument(userId, BACKUPS_COLLECTION, id), {
-    id,
-    label: label.trim() || "Manual Backup",
-    reason,
-    createdAt,
-    summary,
-    payloadJson: JSON.stringify(sanitized),
-  });
+  await trackedSetDoc(
+    userDocument(userId, BACKUPS_COLLECTION, id),
+    {
+      id,
+      label: label.trim() || "Manual Backup",
+      reason,
+      createdAt,
+      summary,
+      payloadJson: JSON.stringify(sanitized),
+    },
+    "cloudBackup:create",
+  );
 
   // Prune to keep latest 15 backups
   try {
-    const existing = await getDocs(
-      query(userCollection(userId, BACKUPS_COLLECTION), orderBy("createdAt", "desc"), limit(40)),
+    const existing = await trackedGetDocs(
+      query(userCollection(userId, BACKUPS_COLLECTION), orderBy("createdAt", "desc"), limit(20)),
+      "cloudBackup:pruneList",
     );
     if (existing.docs.length > 15) {
       const toDelete = existing.docs.slice(15);
-      await Promise.all(toDelete.map((d) => deleteDoc(d.ref)));
+      await Promise.all(toDelete.map((d) => trackedDeleteDoc(d.ref, "cloudBackup:pruneDelete")));
     }
   } catch {
     // Non-critical prune error
@@ -964,8 +1598,9 @@ export async function createCloudBackup(
 }
 
 export async function listCloudBackups(userId: string): Promise<CloudBackupMeta[]> {
-  const snap = await getDocs(
+  const snap = await trackedGetDocs(
     query(userCollection(userId, BACKUPS_COLLECTION), orderBy("createdAt", "desc"), limit(20)),
+    "cloudBackup:list",
   );
   return snap.docs.map((docSnap) => {
     const d = docSnap.data();
@@ -985,7 +1620,7 @@ export async function listCloudBackups(userId: string): Promise<CloudBackupMeta[
 }
 
 export async function loadCloudBackup(userId: string, backupId: string): Promise<PortfolioData | null> {
-  const snap = await getDoc(userDocument(userId, BACKUPS_COLLECTION, backupId));
+  const snap = await trackedGetDoc(userDocument(userId, BACKUPS_COLLECTION, backupId), "cloudBackup:load");
   if (!snap.exists()) return null;
   const d = snap.data();
   if (typeof d.payloadJson === "string") {
@@ -998,7 +1633,7 @@ export async function loadCloudBackup(userId: string, backupId: string): Promise
 }
 
 export async function deleteCloudBackup(userId: string, backupId: string): Promise<void> {
-  await deleteDoc(userDocument(userId, BACKUPS_COLLECTION, backupId));
+  await trackedDeleteDoc(userDocument(userId, BACKUPS_COLLECTION, backupId), "cloudBackup:delete");
 }
 
 export function clearLocalStorageForUser(userId: string) {

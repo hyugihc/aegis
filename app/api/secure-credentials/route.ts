@@ -1,5 +1,9 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "crypto";
 import { NextResponse } from "next/server";
+import {
+  checkServerFirestoreAllowed,
+  recordServerFirestoreOp,
+} from "@/lib/firebase-quota-guard-server";
 
 export const runtime = "nodejs";
 
@@ -101,6 +105,19 @@ function firestoreUrl(userId: string, type: SecureCredentialType, connectionId: 
 }
 
 async function saveCredentials(body: SaveBody, token: string, userId: string) {
+  const guard = checkServerFirestoreAllowed("write", 1, `secureCredentials:save:${body.type}`);
+  if (!guard.allowed) {
+    return NextResponse.json(
+      {
+        ok: false,
+        quotaGuardBlocked: true,
+        mode: guard.mode === "cache_only" ? "cache_only" : "decision_required",
+        error: guard.reason,
+      },
+      { status: 429 },
+    );
+  }
+
   const encrypted = encryptCredentials(body.credentials);
   const response = await fetch(firestoreUrl(userId, body.type, body.connectionId), {
     method: "PATCH",
@@ -120,7 +137,7 @@ async function saveCredentials(body: SaveBody, token: string, userId: string) {
 
   if (response.status === 429) {
     console.warn("Firestore quota exceeded while saving secure credentials.");
-    return NextResponse.json({ ok: false, quotaExceeded: true });
+    return NextResponse.json({ ok: false, quotaExceeded: true }, { status: 429 });
   }
 
   if (!response.ok) {
@@ -129,20 +146,39 @@ async function saveCredentials(body: SaveBody, token: string, userId: string) {
     return NextResponse.json({ error: "Failed to save secure credentials." }, { status: response.status });
   }
 
+  recordServerFirestoreOp("write", 1);
   return NextResponse.json({ ok: true });
 }
 
 async function getCredentials(body: GetBody, token: string, userId: string, fallbackUid?: string) {
+  const guard = checkServerFirestoreAllowed("read", 1, `secureCredentials:get:${body.type}`);
+  if (!guard.allowed) {
+    return NextResponse.json(
+      {
+        credentials: null,
+        quotaGuardBlocked: true,
+        mode: guard.mode === "cache_only" ? "cache_only" : "decision_required",
+        error: guard.reason,
+      },
+      { status: 429 },
+    );
+  }
+
   let response = await fetch(firestoreUrl(userId, body.type, body.connectionId), {
     headers: { authorization: `Bearer ${token}` },
   });
+  recordServerFirestoreOp("read", 1);
 
   if (response.status === 404 && fallbackUid && fallbackUid !== userId) {
-    const fallbackResponse = await fetch(firestoreUrl(fallbackUid, body.type, body.connectionId), {
-      headers: { authorization: `Bearer ${token}` },
-    });
-    if (fallbackResponse.ok) {
-      response = fallbackResponse;
+    const fallbackGuard = checkServerFirestoreAllowed("read", 1, `secureCredentials:getFallback:${body.type}`);
+    if (fallbackGuard.allowed) {
+      const fallbackResponse = await fetch(firestoreUrl(fallbackUid, body.type, body.connectionId), {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      recordServerFirestoreOp("read", 1);
+      if (fallbackResponse.ok) {
+        response = fallbackResponse;
+      }
     }
   }
 
@@ -152,7 +188,7 @@ async function getCredentials(body: GetBody, token: string, userId: string, fall
 
   if (response.status === 429) {
     console.warn("Firestore quota exceeded while loading secure credentials.");
-    return NextResponse.json({ credentials: null, quotaExceeded: true });
+    return NextResponse.json({ credentials: null, quotaExceeded: true }, { status: 429 });
   }
 
   if (!response.ok) {

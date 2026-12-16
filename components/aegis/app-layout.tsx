@@ -21,60 +21,125 @@ import {
   Cloud,
   CloudOff,
   CloudAlert,
+  CreditCard,
+  HardDrive,
   Loader2,
   Moon,
+  ShieldAlert,
   Sparkles,
   Sun
 } from "lucide-react";
 import { firebaseAuth } from "@/lib/firebase";
+import {
+  chooseQuotaGuardDecision,
+  openQuotaGuardModal,
+  type QuotaGuardStatus,
+} from "@/lib/firebase-quota-guard";
+import { useFirebaseQuotaGuard } from "@/lib/use-firebase-quota-guard";
 import { usePortfolioContext } from "@/context/portfolio-context";
 import { LoginScreen } from "@/components/aegis/login-screen";
 import { appRelease } from "@/components/aegis/constants";
 
-function renderSyncBadge(status: string) {
+function renderSyncBadge(status: string, guard: QuotaGuardStatus, hasUnsynced: boolean) {
+  if (guard.isDecisionRequired) {
+    return (
+      <button
+        type="button"
+        onClick={() => openQuotaGuardModal({ source: "Header Status" })}
+        className="flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-xs text-rose-200 transition-all hover:bg-rose-500/25 sm:px-2.5 sm:py-1 animate-pulse cursor-pointer"
+        title="Kuota gratis Firebase habis — klik untuk memilih mode"
+      >
+        <ShieldAlert size={12} className="text-rose-300" />
+        <span className="hidden xl:inline font-medium">Kuota Habis</span>
+      </button>
+    );
+  }
+
+  if (guard.isCacheOnly) {
+    return (
+      <button
+        type="button"
+        onClick={() => openQuotaGuardModal({ source: "Header Status" })}
+        className="flex items-center gap-1.5 rounded-full border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 text-xs text-sky-200 transition-all hover:bg-sky-500/25 sm:px-2.5 sm:py-1 cursor-pointer"
+        title={
+          hasUnsynced
+            ? "Mode Cache Saja (0 operasi Firebase · ada perubahan lokal belum tersinkron)"
+            : "Mode Cache Saja aktif (0 operasi Firebase)"
+        }
+      >
+        <HardDrive size={12} className="text-sky-300" />
+        <span className="hidden xl:inline font-medium">
+          {hasUnsynced ? "Cache (Lokal)" : "Cache Saja"}
+        </span>
+      </button>
+    );
+  }
+
+  if (guard.isBillingAllowed) {
+    return (
+      <button
+        type="button"
+        onClick={() => openQuotaGuardModal({ source: "Header Status" })}
+        className="flex items-center gap-1.5 rounded-full border border-rose-400/40 bg-rose-500/15 px-2 py-0.5 text-xs text-rose-200 transition-all hover:bg-rose-500/25 sm:px-2.5 sm:py-1 cursor-pointer"
+        title="Blaze Berbayar aktif untuk hari ini — klik untuk menghentikan"
+      >
+        <CreditCard size={12} className="text-rose-300" />
+        <span className="hidden xl:inline font-medium">Blaze Berbayar</span>
+      </button>
+    );
+  }
+
   const normalized = status.toLowerCase();
   
   if (normalized.startsWith("loading") || normalized.includes("saving") || normalized.includes("syncing")) {
     return (
-      <div 
-        className="flex items-center gap-1.5 rounded-full border border-amber-500/20 bg-amber-500/10 px-2 py-0.5 text-xs text-amber-200 shadow-[0_0_10px_rgba(245,158,11,0.05)] transition-all sm:px-2.5 sm:py-1"
+      <button
+        type="button"
+        onClick={() => openQuotaGuardModal({ source: "Header Status" })}
+        className="flex items-center gap-1.5 rounded-full border border-amber-500/20 bg-amber-500/10 px-2 py-0.5 text-xs text-amber-200 shadow-[0_0_10px_rgba(245,158,11,0.05)] transition-all hover:border-amber-400/40 sm:px-2.5 sm:py-1 cursor-pointer"
         title={status}
       >
         <Loader2 size={12} className="animate-spin text-amber-400" />
         <span className="hidden xl:inline font-medium">Syncing...</span>
-      </div>
+      </button>
     );
   }
 
   if (normalized.includes("failed") || normalized.includes("unavailable") || normalized.includes("error")) {
     return (
-      <div 
-        className="flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-xs text-rose-200 shadow-[0_0_15px_rgba(239,68,68,0.15)] transition-all sm:px-2.5 sm:py-1 animate-pulse"
+      <button
+        type="button"
+        onClick={() => openQuotaGuardModal({ source: "Header Status" })}
+        className="flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-xs text-rose-200 shadow-[0_0_15px_rgba(239,68,68,0.15)] transition-all hover:bg-rose-500/20 sm:px-2.5 sm:py-1 animate-pulse cursor-pointer"
         title={status}
       >
         <CloudAlert size={12} className="text-rose-400" />
         <span className="hidden xl:inline font-medium">Sync Error</span>
-      </div>
+      </button>
     );
   }
 
   if (normalized.includes("sign in") || normalized.includes("local")) {
     return (
-      <div 
-        className="flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-800/40 px-2 py-0.5 text-xs text-zinc-400 transition-all sm:px-2.5 sm:py-1"
+      <button
+        type="button"
+        onClick={() => openQuotaGuardModal({ source: "Header Status" })}
+        className="flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-800/40 px-2 py-0.5 text-xs text-zinc-400 transition-all hover:border-zinc-500 sm:px-2.5 sm:py-1 cursor-pointer"
         title={status}
       >
         <CloudOff size={12} className="text-zinc-500" />
         <span className="hidden xl:inline font-medium">Local Mode</span>
-      </div>
+      </button>
     );
   }
 
   // Synced state
   return (
-    <div 
-      className="flex items-center gap-1.5 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-xs text-emerald-200 shadow-[0_0_12px_rgba(16,185,129,0.1)] transition-all sm:px-2.5 sm:py-1"
-      title={status}
+    <button
+      type="button"
+      onClick={() => openQuotaGuardModal({ source: "Header Status" })}
+      className="flex items-center gap-1.5 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-xs text-emerald-200 shadow-[0_0_12px_rgba(16,185,129,0.1)] transition-all hover:border-emerald-400/40 sm:px-2.5 sm:py-1 cursor-pointer"
+      title={`${status} — klik untuk kontrol mode Firebase`}
     >
       <span className="relative flex h-1.5 w-1.5 shrink-0">
         <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
@@ -82,59 +147,107 @@ function renderSyncBadge(status: string) {
       </span>
       <Cloud size={12} className="text-emerald-400" />
       <span className="hidden xl:inline font-medium">Saved to Cloud</span>
-    </div>
+    </button>
   );
 }
 
-function renderSyncBadgeMobile(status: string) {
+function renderSyncBadgeMobile(status: string, guard: QuotaGuardStatus) {
+  if (guard.isDecisionRequired) {
+    return (
+      <button
+        type="button"
+        onClick={() => openQuotaGuardModal({ source: "Header Status" })}
+        className="flex items-center justify-center rounded-full border border-rose-500/40 bg-rose-500/15 p-1.5 text-rose-200 animate-pulse cursor-pointer"
+        title="Kuota gratis Firebase habis"
+      >
+        <ShieldAlert size={12} className="text-rose-300" />
+      </button>
+    );
+  }
+
+  if (guard.isCacheOnly) {
+    return (
+      <button
+        type="button"
+        onClick={() => openQuotaGuardModal({ source: "Header Status" })}
+        className="flex items-center justify-center rounded-full border border-sky-400/35 bg-sky-500/15 p-1.5 text-sky-200 cursor-pointer"
+        title="Mode Cache Saja (0 Firebase)"
+      >
+        <HardDrive size={12} className="text-sky-300" />
+      </button>
+    );
+  }
+
+  if (guard.isBillingAllowed) {
+    return (
+      <button
+        type="button"
+        onClick={() => openQuotaGuardModal({ source: "Header Status" })}
+        className="flex items-center justify-center rounded-full border border-rose-400/40 bg-rose-500/15 p-1.5 text-rose-200 cursor-pointer"
+        title="Blaze Berbayar aktif hari ini"
+      >
+        <CreditCard size={12} className="text-rose-300" />
+      </button>
+    );
+  }
+
   const normalized = status.toLowerCase();
   
   if (normalized.startsWith("loading") || normalized.includes("saving") || normalized.includes("syncing")) {
     return (
-      <div 
-        className="flex items-center justify-center rounded-full border border-amber-500/20 bg-amber-500/10 p-1.5 text-amber-200 shadow-[0_0_10px_rgba(245,158,11,0.05)] transition-all"
+      <button
+        type="button"
+        onClick={() => openQuotaGuardModal({ source: "Header Status" })}
+        className="flex items-center justify-center rounded-full border border-amber-500/20 bg-amber-500/10 p-1.5 text-amber-200 shadow-[0_0_10px_rgba(245,158,11,0.05)] transition-all cursor-pointer"
         title={status}
       >
         <Loader2 size={12} className="animate-spin text-amber-400" />
-      </div>
+      </button>
     );
   }
 
   if (normalized.includes("failed") || normalized.includes("unavailable") || normalized.includes("error")) {
     return (
-      <div 
-        className="flex items-center justify-center rounded-full border border-rose-500/30 bg-rose-500/10 p-1.5 text-rose-200 shadow-[0_0_15px_rgba(239,68,68,0.15)] transition-all animate-pulse"
+      <button
+        type="button"
+        onClick={() => openQuotaGuardModal({ source: "Header Status" })}
+        className="flex items-center justify-center rounded-full border border-rose-500/30 bg-rose-500/10 p-1.5 text-rose-200 shadow-[0_0_15px_rgba(239,68,68,0.15)] transition-all animate-pulse cursor-pointer"
         title={status}
       >
         <CloudAlert size={12} className="text-rose-400" />
-      </div>
+      </button>
     );
   }
 
   if (normalized.includes("sign in") || normalized.includes("local")) {
     return (
-      <div 
-        className="flex items-center justify-center rounded-full border border-zinc-700 bg-zinc-800/40 p-1.5 text-zinc-400 transition-all"
+      <button
+        type="button"
+        onClick={() => openQuotaGuardModal({ source: "Header Status" })}
+        className="flex items-center justify-center rounded-full border border-zinc-700 bg-zinc-800/40 p-1.5 text-zinc-400 transition-all cursor-pointer"
         title={status}
       >
         <CloudOff size={12} className="text-zinc-500" />
-      </div>
+      </button>
     );
   }
 
   // Synced state
   return (
-    <div 
-      className="flex items-center justify-center rounded-full border border-emerald-500/20 bg-emerald-500/10 p-1.5 text-emerald-200 shadow-[0_0_12px_rgba(16,185,129,0.1)] transition-all"
+    <button
+      type="button"
+      onClick={() => openQuotaGuardModal({ source: "Header Status" })}
+      className="flex items-center justify-center rounded-full border border-emerald-500/20 bg-emerald-500/10 p-1.5 text-emerald-200 shadow-[0_0_12px_rgba(16,185,129,0.1)] transition-all cursor-pointer"
       title={status}
     >
       <Cloud size={12} className="text-emerald-400" />
-    </div>
+    </button>
   );
 }
 
 export function AppLayout({ children }: { children: React.ReactNode }) {
-  const { user, loading, syncStatus, privacyMode, togglePrivacyMode, theme, toggleTheme } = usePortfolioContext();
+  const { user, loading, syncStatus, hasUnsyncedLocalChanges, privacyMode, togglePrivacyMode, theme, toggleTheme } = usePortfolioContext();
+  const guard = useFirebaseQuotaGuard();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const pathname = usePathname();
   const isPublicSimulator = pathname === "/simulator" || pathname?.startsWith("/simulator/");
@@ -304,7 +417,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
               >
                 {privacyMode ? <EyeOff size={16} /> : <Eye size={16} />}
               </button>
-              {renderSyncBadge(syncStatus)}
+              {renderSyncBadge(syncStatus, guard, hasUnsyncedLocalChanges)}
               <button
                 className="inline-flex max-w-[12rem] items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-sm font-medium text-zinc-300 transition hover:border-amber-500/30 hover:text-white"
                 onClick={() => signOut(firebaseAuth)}
@@ -337,7 +450,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
               >
                 {privacyMode ? <EyeOff size={20} /> : <Eye size={20} />}
               </button>
-              {renderSyncBadgeMobile(syncStatus)}
+              {renderSyncBadgeMobile(syncStatus, guard)}
               <button
                 type="button"
                 onClick={() => setIsMenuOpen((current) => !current)}
@@ -377,6 +490,65 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
           </div>
         ) : null}
       </header>
+
+      {(guard.isDecisionRequired ||
+        guard.isCacheOnly ||
+        guard.isBillingAllowed ||
+        (!guard.isBlocked && guard.config.enabled && guard.highestUsagePercent >= 80)) ? (
+        <div
+          className={`border-b px-4 py-2 text-xs ${
+            guard.isDecisionRequired
+              ? "border-rose-500/30 bg-rose-500/10 text-rose-100"
+              : guard.isBillingAllowed
+                ? "border-amber-500/35 bg-rose-500/10 text-amber-100"
+                : guard.isCacheOnly
+                  ? "border-sky-400/25 bg-sky-500/10 text-sky-100"
+                  : "border-amber-400/25 bg-amber-500/10 text-amber-100"
+          }`}
+        >
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              {guard.isDecisionRequired ? (
+                <ShieldAlert size={14} className="shrink-0 text-rose-300" />
+              ) : guard.isBillingAllowed ? (
+                <CreditCard size={14} className="shrink-0 text-rose-300" />
+              ) : (
+                <HardDrive size={14} className="shrink-0 text-sky-300" />
+              )}
+              <span className="truncate">
+                {guard.isDecisionRequired
+                  ? "Batas aman kuota gratis Firebase tercapai. Operasi Firebase ditahan agar tidak ada tagihan."
+                  : guard.isCacheOnly
+                    ? hasUnsyncedLocalChanges
+                      ? "Mode Cache Saja aktif (0 operasi Firebase). Perubahan baru tersimpan di cache lokal."
+                      : "Mode Cache Saja aktif — 0 operasi Firebase (aman dari tagihan)."
+                    : guard.isBillingAllowed
+                      ? "Mode Lanjut Dengan Tagihan (Blaze) aktif untuk hari ini (reset otomatis 00:00 PT)."
+                      : `Pemakaian kuota gratis Firebase hari ini sudah ${guard.highestUsagePercent.toFixed(0)}%.`}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {guard.isBillingAllowed || (!guard.isBlocked && guard.highestUsagePercent >= 80) ? (
+                <button
+                  type="button"
+                  onClick={() => void chooseQuotaGuardDecision("cache_only", { manualCacheOnly: true })}
+                  className="rounded-md border border-emerald-400/40 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-semibold text-emerald-100 transition hover:bg-emerald-500/30 cursor-pointer"
+                >
+                  {guard.isBillingAllowed ? "Hentikan & Pindah ke Cache Saja" : "Aktifkan Mode Cache Saja"}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => openQuotaGuardModal({ source: "Banner Status" })}
+                className="rounded-md border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-white/20 cursor-pointer"
+              >
+                {guard.isDecisionRequired ? "Pilih Mode" : "Kelola Mode"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 sm:px-6 lg:px-8">
         <div className="min-w-0 flex-1 py-5 sm:py-6">

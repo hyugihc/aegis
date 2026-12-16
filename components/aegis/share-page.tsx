@@ -15,6 +15,12 @@ import {
 import { Card } from "@/components/ui/card";
 import { formInputClass, formSelectClass } from "@/components/aegis/constants";
 import { firebaseAuth } from "@/lib/firebase";
+import {
+  assertFirestoreAllowed,
+  openQuotaGuardModal,
+} from "@/lib/firebase-quota-guard";
+import { useFirebaseQuotaGuard } from "@/lib/use-firebase-quota-guard";
+import { recordFirestoreUsage } from "@/lib/firebase-usage-tracker";
 import { formatCurrency, type PortfolioData } from "@/lib/portfolio";
 import { buildPublicSharePayload, type PublicSharePayload } from "@/lib/share-payload";
 
@@ -37,6 +43,7 @@ export function ShareManagerPage({
   data: PortfolioData;
   onChange: (next: PortfolioData) => void;
 }) {
+  const guard = useFirebaseQuotaGuard();
   const [label, setLabel] = useState("Read-only Portfolio");
   const [hideValues, setHideValues] = useState(false);
   const [expiry, setExpiry] = useState("never");
@@ -50,6 +57,9 @@ export function ShareManagerPage({
     token: string,
     payload?: PublicSharePayload,
   ) {
+    const opType = action === "delete" ? "delete" : "write";
+    assertFirestoreAllowed(opType, 1, `share:${action}`);
+
     const idToken = await firebaseAuth.currentUser?.getIdToken();
     if (!idToken) {
       throw new Error("Silakan login untuk mempublikasikan share link publik.");
@@ -62,9 +72,16 @@ export function ShareManagerPage({
       },
       body: JSON.stringify({ action, token, payload }),
     });
-    const json = (await res.json().catch(() => ({}))) as { error?: string };
+    const json = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      storage?: string;
+      quotaGuardBlocked?: boolean;
+    };
     if (!res.ok) {
       throw new Error(json.error || "Gagal memproses share link.");
+    }
+    if (json.storage !== "local" && !json.quotaGuardBlocked) {
+      recordFirestoreUsage(opType, 1, `share:${action}`);
     }
   }
 
@@ -210,11 +227,30 @@ export function ShareManagerPage({
         </div>
 
         <div className="mt-4 flex flex-wrap items-center gap-3">
-          <button className="primary-button" onClick={createToken} disabled={busyToken !== null}>
+          <button
+            className="primary-button"
+            onClick={createToken}
+            disabled={busyToken !== null || guard.isBlocked}
+          >
             {busyToken === "creating" ? <Loader2 size={16} className="animate-spin" /> : <Link2 size={16} />}
             Generate & Publish Share Link
           </button>
         </div>
+
+        {guard.isBlocked ? (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-sky-400/25 bg-sky-500/10 px-3 py-2 text-xs text-sky-100">
+            <span>
+              Mode Cache Saja / Quota Guard aktif: sinkronisasi share link ke Firestore dijeda untuk mencegah tagihan Blaze.
+            </span>
+            <button
+              type="button"
+              onClick={() => openQuotaGuardModal({ source: "Share Portfolio" })}
+              className="rounded border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/20 cursor-pointer"
+            >
+              Kelola Mode
+            </button>
+          </div>
+        ) : null}
 
         {statusMsg ? (
           <div

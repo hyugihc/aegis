@@ -9,6 +9,7 @@ const validTabs = new Set<SettingsTab>([
   "general",
   "masters",
   "backup",
+  "quota",
   "prices",
   "ai",
   "mcp",

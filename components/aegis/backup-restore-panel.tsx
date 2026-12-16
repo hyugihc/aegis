@@ -31,7 +31,30 @@ import {
   loadCloudBackup,
   type CloudBackupMeta,
 } from "@/lib/firestore-portfolio";
+import {
+  isQuotaGuardError,
+  openQuotaGuardModal,
+} from "@/lib/firebase-quota-guard";
+import { useFirebaseQuotaGuard } from "@/lib/use-firebase-quota-guard";
 import type { PortfolioData } from "@/lib/portfolio";
+
+const BACKUP_LIST_CACHE_TTL_MS = 5 * 60_000;
+const cloudBackupListCache = new Map<string, { items: CloudBackupMeta[]; fetchedAt: number }>();
+
+function getCachedCloudBackups(userId: string): CloudBackupMeta[] | null {
+  const cached = cloudBackupListCache.get(userId);
+  if (!cached) return null;
+  if (Date.now() - cached.fetchedAt >= BACKUP_LIST_CACHE_TTL_MS) return null;
+  return cached.items;
+}
+
+function setCachedCloudBackups(userId: string, items: CloudBackupMeta[]) {
+  cloudBackupListCache.set(userId, { items, fetchedAt: Date.now() });
+}
+
+function invalidateCachedCloudBackups(userId: string) {
+  cloudBackupListCache.delete(userId);
+}
 
 export function BackupRestorePanel({
   data,
@@ -62,35 +85,59 @@ export function BackupRestorePanel({
   const [backupLabel, setBackupLabel] = useState("");
   const [restoringId, setRestoringId] = useState<string | null>(null);
 
+  const guard = useFirebaseQuotaGuard();
   const isSignedIn = Boolean(userId && userId !== "anonymous");
 
-  async function refreshCloudBackups() {
-    if (!isSignedIn || !userId) return;
+  async function refreshCloudBackups(force = true) {
+    if (!isSignedIn || !userId || guard.isBlocked) return;
+    if (!force) {
+      const cached = getCachedCloudBackups(userId);
+      if (cached) {
+        setCloudBackups(cached);
+        return;
+      }
+    }
     setLoadingBackups(true);
     try {
       const list = await listCloudBackups(userId);
+      setCachedCloudBackups(userId, list);
       setCloudBackups(list);
     } catch (err) {
-      console.warn("Failed to list cloud backups:", err);
+      if (!isQuotaGuardError(err)) {
+        console.warn("Failed to list cloud backups:", err);
+      }
     } finally {
       setLoadingBackups(false);
     }
   }
 
   useEffect(() => {
-    if (!isSignedIn || !userId) return;
+    if (!isSignedIn || !userId || guard.isBlocked) return;
     let cancelled = false;
+    const cached = getCachedCloudBackups(userId);
+    if (cached) {
+      Promise.resolve(cached).then((items) => {
+        if (!cancelled) setCloudBackups(items);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
     listCloudBackups(userId)
       .then((list) => {
+        setCachedCloudBackups(userId, list);
         if (!cancelled) setCloudBackups(list);
       })
       .catch((err) => {
-        console.warn("Failed to list cloud backups:", err);
+        if (!isQuotaGuardError(err)) {
+          console.warn("Failed to list cloud backups:", err);
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [isSignedIn, userId]);
+  }, [guard.isBlocked, isSignedIn, userId]);
 
   async function handleExportZip() {
     setExporting("zip");
@@ -142,7 +189,7 @@ export function BackupRestorePanel({
     setImporting(true);
     setImportStatus(null);
     try {
-      if (isSignedIn && userId) {
+      if (isSignedIn && userId && !guard.isBlocked) {
         await createCloudBackup(
           userId,
           data,
@@ -162,11 +209,16 @@ export function BackupRestorePanel({
 
       setImportStatus({
         ok: true,
-        message: `Import (${importMode === "replace" ? "Replace All" : "Smart Merge"}) berhasil diterapkan dan sedang disinkronkan ke Firestore.`,
+        message: guard.isBlocked
+          ? `Import (${importMode === "replace" ? "Replace All" : "Smart Merge"}) diterapkan ke cache lokal (sinkronisasi Firebase ditahan oleh Quota Guard).`
+          : `Import (${importMode === "replace" ? "Replace All" : "Smart Merge"}) berhasil diterapkan dan sedang disinkronkan ke Firestore.`,
       });
       setParsedImport(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
-      await refreshCloudBackups();
+      if (!guard.isBlocked) {
+        invalidateCachedCloudBackups(userId ?? "");
+        await refreshCloudBackups(true);
+      }
     } catch (err) {
       setImportStatus({
         ok: false,
@@ -183,7 +235,13 @@ export function BackupRestorePanel({
     try {
       await createCloudBackup(userId, data, backupLabel.trim() || "Manual Restore Point", "manual");
       setBackupLabel("");
-      await refreshCloudBackups();
+      invalidateCachedCloudBackups(userId);
+      await refreshCloudBackups(true);
+    } catch (err) {
+      setImportStatus({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal membuat cloud backup.",
+      });
     } finally {
       setCreatingBackup(false);
     }
@@ -201,7 +259,8 @@ export function BackupRestorePanel({
         ok: true,
         message: `Restore point "${meta.label}" berhasil dipulihkan!`,
       });
-      await refreshCloudBackups();
+      invalidateCachedCloudBackups(userId);
+      await refreshCloudBackups(true);
     } catch (err) {
       setImportStatus({
         ok: false,
@@ -214,19 +273,34 @@ export function BackupRestorePanel({
 
   async function handleDownloadCloudBackup(meta: CloudBackupMeta) {
     if (!isSignedIn || !userId) return;
-    const restored = await loadCloudBackup(userId, meta.id);
-    if (!restored) return;
-    download(
-      `aegis-restore-point-${meta.createdAt.slice(0, 10)}.aegis.json`,
-      JSON.stringify(restored, null, 2),
-      "application/json;charset=utf-8",
-    );
+    try {
+      const restored = await loadCloudBackup(userId, meta.id);
+      if (!restored) return;
+      download(
+        `aegis-restore-point-${meta.createdAt.slice(0, 10)}.aegis.json`,
+        JSON.stringify(restored, null, 2),
+        "application/json;charset=utf-8",
+      );
+    } catch (err) {
+      setImportStatus({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal mengunduh restore point.",
+      });
+    }
   }
 
   async function handleDeleteCloudBackup(backupId: string) {
     if (!isSignedIn || !userId) return;
-    await deleteCloudBackup(userId, backupId);
-    await refreshCloudBackups();
+    try {
+      await deleteCloudBackup(userId, backupId);
+      invalidateCachedCloudBackups(userId);
+      await refreshCloudBackups(true);
+    } catch (err) {
+      setImportStatus({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal menghapus restore point.",
+      });
+    }
   }
 
   return (
@@ -372,11 +446,10 @@ export function BackupRestorePanel({
 
             <div className="grid gap-3 sm:grid-cols-2">
               <label
-                className={`flex items-start gap-2.5 rounded-lg border p-3 text-xs cursor-pointer ${
-                  importMode === "replace"
+                className={`flex items-start gap-2.5 rounded-lg border p-3 text-xs cursor-pointer ${importMode === "replace"
                     ? "border-amber-400/50 bg-amber-400/10 text-white"
                     : "border-white/10 bg-black/20 text-zinc-400"
-                }`}
+                  }`}
               >
                 <input
                   type="radio"
@@ -392,11 +465,10 @@ export function BackupRestorePanel({
               </label>
 
               <label
-                className={`flex items-start gap-2.5 rounded-lg border p-3 text-xs cursor-pointer ${
-                  importMode === "merge"
+                className={`flex items-start gap-2.5 rounded-lg border p-3 text-xs cursor-pointer ${importMode === "merge"
                     ? "border-amber-400/50 bg-amber-400/10 text-white"
                     : "border-white/10 bg-black/20 text-zinc-400"
-                }`}
+                  }`}
               >
                 <input
                   type="radio"
@@ -432,11 +504,10 @@ export function BackupRestorePanel({
 
         {importStatus?.message ? (
           <div
-            className={`mt-4 flex items-start gap-2 rounded-md border px-3 py-2.5 text-xs ${
-              importStatus.ok
+            className={`mt-4 flex items-start gap-2 rounded-md border px-3 py-2.5 text-xs ${importStatus.ok
                 ? "border-emerald-400/25 bg-emerald-400/10 text-emerald-200"
                 : "border-rose-400/25 bg-rose-400/10 text-rose-100"
-            }`}
+              }`}
           >
             {importStatus.ok ? <CheckCircle2 size={14} className="mt-0.5 shrink-0" /> : <ShieldAlert size={14} className="mt-0.5 shrink-0" />}
             <span>{importStatus.message}</span>
@@ -462,7 +533,11 @@ export function BackupRestorePanel({
             </div>
           </div>
           {isSignedIn ? (
-            <button className="secondary-button shrink-0" onClick={refreshCloudBackups} disabled={loadingBackups}>
+            <button
+              className="secondary-button shrink-0"
+              onClick={() => void refreshCloudBackups(true)}
+              disabled={loadingBackups || guard.isBlocked}
+            >
               {loadingBackups ? <Loader2 size={14} className="animate-spin" /> : <Cloud size={14} />}
               Refresh
             </button>
@@ -475,14 +550,36 @@ export function BackupRestorePanel({
           </p>
         ) : (
           <>
+            {guard.isBlocked ? (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-400/25 bg-sky-500/10 px-3.5 py-2.5 text-xs text-sky-100">
+                <span>
+                  {guard.isCacheOnly
+                    ? "Mode Cache Saja aktif (0 operasi Firebase). Cloud Restore Points dijeda — Ekspor & Impor ZIP/JSON lokal tetap berjalan normal."
+                    : "Kuota gratis Firebase mencapai batas aman. Cloud Restore Points ditahan sementara; gunakan Ekspor ZIP/JSON lokal."}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => openQuotaGuardModal({ source: "Backup & Restore" })}
+                  className="rounded-md border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/20 cursor-pointer"
+                >
+                  Kelola Mode
+                </button>
+              </div>
+            ) : null}
+
             <div className="mt-4 flex flex-col gap-2 sm:flex-row">
               <input
                 value={backupLabel}
                 onChange={(e) => setBackupLabel(e.target.value)}
                 placeholder="Nama restore point (contoh: Sebelum rapikan Master Data)"
-                className="flex-1 rounded-md border border-white/10 bg-black/20 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-amber-400"
+                disabled={guard.isBlocked}
+                className="flex-1 rounded-md border border-white/10 bg-black/20 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-amber-400 disabled:opacity-50"
               />
-              <button className="primary-button shrink-0" onClick={handleCreateCloudBackup} disabled={creatingBackup}>
+              <button
+                className="primary-button shrink-0"
+                onClick={handleCreateCloudBackup}
+                disabled={creatingBackup || guard.isBlocked}
+              >
                 {creatingBackup ? <Loader2 size={16} className="animate-spin" /> : <Cloud size={16} />}
                 Buat Restore Point
               </button>

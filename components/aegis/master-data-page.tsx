@@ -30,7 +30,6 @@ import {
   holdingFieldByMasterKey,
 } from "@/lib/portfolio";
 import { usePortfolioContext } from "@/context/portfolio-context";
-import { savePortfolioToFirestore } from "@/lib/firestore-portfolio";
 
 type AssetFilter = "all" | "crypto" | "stock" | "fiat" | "metal" | "manual";
 
@@ -191,8 +190,8 @@ export function MasterDataPage({
   onChange: (next: SetStateAction<PortfolioData>) => void;
   onOpenMcpTab?: () => void;
 }) {
-  const { user } = usePortfolioContext();
-  const [isSaving, setIsSaving] = useState(false);
+  const { syncStatus } = usePortfolioContext();
+  const isSaving = syncStatus.toLowerCase().includes("saving");
   const [active, setActive] = useState<string>("assets");
   const [name, setName] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -241,7 +240,7 @@ export function MasterDataPage({
     });
   }, [active, assetFilter, items, searchQuery]);
 
-  async function renameCategory(categoryId: string, nextName: string) {
+  function renameCategory(categoryId: string, nextName: string) {
     const labels = getHoldingLabels(data.settings);
     const labelItem = labels.find((l) => l.id === categoryId);
     const previousName = labelItem?.name || "";
@@ -259,20 +258,9 @@ export function MasterDataPage({
 
     onChange(updated);
     setRenamingCategoryId(null);
-
-    if (user && user.uid) {
-      setIsSaving(true);
-      try {
-        await savePortfolioToFirestore(user.uid, updated);
-      } catch (err) {
-        console.error("Failed to save renamed category to Firebase:", err);
-      } finally {
-        setIsSaving(false);
-      }
-    }
   }
 
-  async function deleteCategory(categoryId: string) {
+  function deleteCategory(categoryId: string) {
     const labels = getHoldingLabels(data.settings);
     const nextLabels = labels.filter((l) => l.id !== categoryId);
 
@@ -307,20 +295,9 @@ export function MasterDataPage({
     if (active === categoryId) {
       setActive("assets");
     }
-
-    if (user && user.uid) {
-      setIsSaving(true);
-      try {
-        await savePortfolioToFirestore(user.uid, updated);
-      } catch (err) {
-        console.error("Failed to save deleted category to Firebase:", err);
-      } finally {
-        setIsSaving(false);
-      }
-    }
   }
 
-  async function addCategory(categoryName: string) {
+  function addCategory(categoryName: string) {
     const slugId = categoryName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "custom";
     const uniqueId = `${slugId}-${Math.random().toString(36).substring(2, 7)}`;
 
@@ -343,17 +320,6 @@ export function MasterDataPage({
     setActive(uniqueId);
     setAddingCategory(false);
     setNewCategoryName("");
-
-    if (user && user.uid) {
-      setIsSaving(true);
-      try {
-        await savePortfolioToFirestore(user.uid, updated);
-      } catch (err) {
-        console.error("Failed to save added category to Firebase:", err);
-      } finally {
-        setIsSaving(false);
-      }
-    }
   }
 
   async function testAssetPrice(item: MasterItem) {

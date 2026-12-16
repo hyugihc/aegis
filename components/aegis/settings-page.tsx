@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { SetStateAction, useState } from "react";
 import type React from "react";
@@ -16,6 +16,7 @@ import {
   Eye,
   EyeOff,
   Flame,
+  Gauge,
   Globe2,
   KeyRound,
   Loader2,
@@ -33,6 +34,7 @@ import { formInputClass } from "@/components/aegis/constants";
 import { ShareManagerPage } from "@/components/aegis/share-page";
 import { MasterDataPage } from "@/components/aegis/master-data-page";
 import { BackupRestorePanel } from "@/components/aegis/backup-restore-panel";
+import { FirebaseQuotaPanel } from "@/components/aegis/firebase-quota-panel";
 import { usePortfolioContext } from "@/context/portfolio-context";
 import {
   DEFAULT_ALPHA_VANTAGE_API_KEY,
@@ -52,6 +54,7 @@ export type SettingsTab =
   | "general"
   | "masters"
   | "backup"
+  | "quota"
   | "prices"
   | "ai"
   | "mcp"
@@ -70,6 +73,7 @@ const navGroups: Array<{
       { id: "general", label: "General & Theme", desc: "Tampilan Light/Dark & notifikasi", Icon: Settings },
       { id: "masters", label: "Master Data", desc: "Assets, API harga & kategori", Icon: Database },
       { id: "backup", label: "Backup & Restore", desc: "Ekspor ZIP/JSON & restore point", Icon: Archive },
+      { id: "quota", label: "Firebase Quota", desc: "Monitor read, write & delete harian", Icon: Gauge },
     ],
   },
   {
@@ -299,53 +303,6 @@ export function SettingsPage({
   }
 
   const mcpEnabled = data.settings.mcp?.enabled ?? true;
-  const masterAssetsCount = (data.masters.assets ?? []).length;
-  const quickSummaryCards: Array<{
-    id: SettingsTab;
-    title: string;
-    meta: string;
-    Icon: typeof Settings;
-    statusDot?: boolean;
-  }> = [
-    {
-      id: "general",
-      title: "Atur Tampilan",
-      meta: theme === "dark" ? "Dark Ember" : "Light Forge",
-      Icon: theme === "dark" ? Moon : Sun,
-    },
-    {
-      id: "masters",
-      title: "Master Data",
-      meta: `${masterAssetsCount} Assets & Labels`,
-      Icon: Database,
-    },
-    {
-      id: "backup",
-      title: "Backup Penuh 1 Akun",
-      meta: "ZIP · JSON · Cloud",
-      Icon: Archive,
-    },
-    {
-      id: "prices",
-      title: "Price APIs",
-      meta: "Free Built-in + Keys",
-      Icon: Globe2,
-    },
-    {
-      id: "mcp",
-      title: "AI Connectors",
-      meta: "Claude · Gemini · ChatGPT",
-      Icon: Cpu,
-      statusDot: mcpEnabled,
-    },
-    {
-      id: "share",
-      title: "Share Portfolio",
-      meta: "Link Publik Read-Only",
-      Icon: Share2,
-    },
-  ];
-
   return (
     <div className="space-y-6">
       <Card className="relative overflow-hidden p-5 sm:p-6">
@@ -385,80 +342,33 @@ export function SettingsPage({
             </span>
           </div>
         </div>
-
-        <div className="relative mt-5 grid grid-cols-2 gap-2.5 border-t border-white/10 pt-4 sm:grid-cols-3 xl:grid-cols-6">
-          {quickSummaryCards.map(({ id, title, meta, Icon, statusDot }) => {
-            const isSelected = activeTab === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setActiveTab(id)}
-                className={`group flex flex-col justify-between rounded-xl border p-3 text-left transition cursor-pointer ${
-                  isSelected
-                    ? "border-amber-400/50 bg-amber-400/12 shadow-[0_10px_24px_-16px_rgba(245,158,11,0.85)] ring-1 ring-amber-400/25"
-                    : "border-white/10 bg-black/20 hover:border-amber-400/35 hover:bg-white/[0.04]"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span
-                    className={`flex h-7 w-7 items-center justify-center rounded-lg border transition ${
-                      isSelected
-                        ? "border-amber-400/40 bg-amber-400/20 text-amber-200"
-                        : "border-white/10 bg-white/5 text-zinc-400 group-hover:text-amber-300"
-                    }`}
-                  >
-                    <Icon size={14} />
-                  </span>
-                  {statusDot !== undefined ? (
-                    <span
-                      className={`h-2 w-2 rounded-full ${statusDot ? "bg-emerald-400" : "bg-zinc-500"}`}
-                      title={statusDot ? "MCP Active" : "MCP Paused"}
-                    />
-                  ) : null}
-                </div>
-                <div className="mt-2.5 min-w-0">
-                  <p className={`truncate text-xs font-semibold ${isSelected ? "text-amber-100" : "text-white"}`}>
-                    {title}
-                  </p>
-                  <p className="mt-0.5 truncate text-[11px] text-zinc-500">{meta}</p>
-                </div>
-              </button>
-            );
-          })}
-        </div>
       </Card>
 
-      {/* Mobile & tablet responsive wrapping navigation (all 8 sections always visible) */}
-      <Card className="lg:hidden p-3 space-y-3">
-        {navGroups.map((group) => (
-          <div key={group.group} className="space-y-1.5">
-            <p className="px-1 text-[10px] font-bold uppercase tracking-[0.2em] text-zinc-500">
-              {group.group}
-            </p>
-            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-              {group.items.map(({ id, label, Icon }) => {
-                const isActive = activeTab === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setActiveTab(id)}
-                    className={`flex min-w-0 items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs font-semibold transition cursor-pointer ${
-                      isActive
-                        ? "border-amber-400/45 bg-amber-400/14 text-amber-100 shadow-[0_8px_20px_-14px_rgba(245,158,11,0.8)]"
-                        : "border-white/10 bg-black/20 text-zinc-300 hover:border-amber-400/30 hover:bg-white/[0.05] hover:text-white"
-                    }`}
-                  >
-                    <Icon size={14} className={`shrink-0 ${isActive ? "text-amber-300" : "text-zinc-400"}`} />
-                    <span className="truncate">{label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        ))}
-      </Card>
+      {/* Mobile & tablet: compact wrapping pill nav (no scrolling needed) */}
+      <nav
+        aria-label="Settings sections"
+        className="lg:hidden flex flex-wrap gap-1.5"
+      >
+        {navGroups.flatMap((group) => group.items).map(({ id, label, Icon }) => {
+          const isActive = activeTab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setActiveTab(id)}
+              aria-current={isActive ? "page" : undefined}
+              className={`flex min-w-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                isActive
+                  ? "border-amber-400/45 bg-amber-400/14 text-amber-100 shadow-[0_8px_20px_-14px_rgba(245,158,11,0.8)]"
+                  : "border-white/10 bg-black/20 text-zinc-300 hover:border-amber-400/30 hover:text-white"
+              }`}
+            >
+              <Icon size={14} className={isActive ? "text-amber-300" : "text-zinc-400"} />
+              {label}
+            </button>
+          );
+        })}
+      </nav>
 
       {/* Desktop 2-column grouped sidebar + workspace */}
       <div className="grid gap-6 lg:grid-cols-[16.5rem_minmax(0,1fr)] lg:items-start">
@@ -600,6 +510,8 @@ export function SettingsPage({
           {activeTab === "backup" ? (
             <BackupRestorePanel data={data} onChange={onChange} userId={userId} />
           ) : null}
+
+          {activeTab === "quota" ? <FirebaseQuotaPanel /> : null}
 
           {activeTab === "prices" ? (
             <div className="space-y-4">

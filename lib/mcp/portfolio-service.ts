@@ -1,4 +1,10 @@
 import type { DocumentData, Firestore, WriteBatch } from "firebase-admin/firestore";
+import {
+  ServerQuotaGuardError,
+  assertServerFirestoreAllowed,
+  checkServerFirestoreAllowed,
+  recordServerFirestoreOp,
+} from "@/lib/firebase-quota-guard-server";
 import { getAdminFirestore } from "./firebase-admin";
 import {
   MCP_CACHE_TTL,
@@ -7,6 +13,7 @@ import {
   mcpCacheFindByPrefix,
   mcpCacheGet,
   mcpCacheGetOrFetch,
+  mcpCacheGetStale,
   mcpCacheSet,
 } from "./cache";
 import {
@@ -69,17 +76,76 @@ export function normalizeSnapshotDate(raw: string): string {
   return trimmed;
 }
 
+async function cachedAdminRead<T>(
+  key: string,
+  ttlMs: number,
+  source: string,
+  fetcher: () => Promise<{ value: T; readsCount: number }>,
+): Promise<T> {
+  const fresh = mcpCacheGet<T>(key);
+  if (fresh !== undefined) {
+    return fresh;
+  }
+
+  const guard = checkServerFirestoreAllowed("read", 1, source);
+  if (!guard.allowed) {
+    const stale = mcpCacheGetStale<T>(key);
+    if (stale !== undefined) {
+      return stale;
+    }
+    throw new ServerQuotaGuardError(
+      guard.reason || `Operasi baca Firebase (${source}) diblokir oleh Quota Guard.`,
+      guard.mode === "cache_only" ? "cache_only" : "decision_required",
+    );
+  }
+
+  return mcpCacheGetOrFetch(key, ttlMs, async () => {
+    const res = await fetcher();
+    if (res.readsCount > 0) {
+      recordServerFirestoreOp("read", res.readsCount);
+    }
+    return res.value;
+  });
+}
+
 async function commitAdminBatches(
   adminDb: Firestore,
   ops: Array<(batch: WriteBatch) => void>,
+  source = "mcp:batch",
 ): Promise<void> {
   for (let i = 0; i < ops.length; i += BATCH_CHUNK_SIZE) {
     const batch = adminDb.batch();
+    let writes = 0;
+    let deletes = 0;
+    const trackedBatch = new Proxy(batch, {
+      get(target, prop, receiver) {
+        if (prop === "set" || prop === "update" || prop === "create") {
+          const fn = Reflect.get(target, prop, target) as (...args: unknown[]) => unknown;
+          return (...args: unknown[]) => {
+            writes += 1;
+            return fn.apply(target, args);
+          };
+        }
+        if (prop === "delete") {
+          const fn = target.delete;
+          return (...args: unknown[]) => {
+            deletes += 1;
+            return (fn as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
     const chunk = ops.slice(i, i + BATCH_CHUNK_SIZE);
     for (const op of chunk) {
-      op(batch);
+      op(trackedBatch);
     }
+    if (writes > 0) assertServerFirestoreAllowed("write", writes, source);
+    if (deletes > 0) assertServerFirestoreAllowed("delete", deletes, source);
     await batch.commit();
+    if (writes > 0) recordServerFirestoreOp("write", writes);
+    if (deletes > 0) recordServerFirestoreOp("delete", deletes);
   }
 }
 
@@ -187,6 +253,60 @@ function mapCashflowDoc(id: string, d: DocumentData): CashflowRecord {
   };
 }
 
+function mapEmbeddedSnapshotDoc(snapId: string, sData: DocumentData): Snapshot | null {
+  if (!Array.isArray(sData.lines)) return null;
+  const lines: HoldingSnapshot[] = sData.lines.map((rawItem: unknown) => {
+    const lData = (rawItem && typeof rawItem === "object" ? rawItem : {}) as Record<string, unknown>;
+    return {
+      holdingId: String(lData.holdingId ?? ""),
+      amount: Number(lData.amount ?? 0),
+      price: Number(lData.price ?? 0),
+      value: Number(lData.value ?? 0),
+      useCalculated: Boolean(lData.useCalculated ?? true),
+    };
+  });
+  const rawDate = String(sData.date ?? "");
+  const normalizedDate = normalizeSnapshotDate(rawDate);
+  return {
+    id: snapId,
+    date: normalizedDate || rawDate,
+    notes: String(sData.notes ?? ""),
+    totalValue: Number(sData.totalValue ?? lines.reduce((acc, curr) => acc + curr.value, 0)),
+    lines,
+  };
+}
+
+function createMcpSyncRevision(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function buildSyncMetaPatch(domains: string[]) {
+  const rev = createMcpSyncRevision();
+  return {
+    syncMeta: {
+      revision: rev,
+      domains: Object.fromEntries(domains.map((d) => [d, rev])),
+    },
+  };
+}
+
+async function bumpMcpSyncMeta(adminDb: Firestore, effectiveUserId: string, domains: string[]): Promise<void> {
+  try {
+    const check = checkServerFirestoreAllowed("write", 1, "mcp:bumpSyncMeta");
+    if (!check.allowed) return;
+    await adminDb
+      .collection(USER_COLLECTION)
+      .doc(effectiveUserId)
+      .collection(PROFILE_COLLECTION)
+      .doc(PROFILE_DOC)
+      .set(buildSyncMetaPatch(domains), { merge: true });
+    recordServerFirestoreOp("write", 1);
+    invalidateUserSlice(effectiveUserId, "profile");
+  } catch {
+    // Non-fatal: MCP mutation already succeeded
+  }
+}
+
 function mapSnapshotFromDocs(
   snapId: string,
   sData: DocumentData,
@@ -239,18 +359,21 @@ export async function getRawProfileDocCached(
   adminDb: Firestore,
   effectiveUserId: string,
 ): Promise<CachedProfileData> {
-  return mcpCacheGetOrFetch(`u:${effectiveUserId}:profile`, MCP_CACHE_TTL.PROFILE, async () => {
+  return cachedAdminRead(`u:${effectiveUserId}:profile`, MCP_CACHE_TTL.PROFILE, "mcp:profile", async () => {
     const snap = await adminDb
       .collection(USER_COLLECTION)
       .doc(effectiveUserId)
       .collection(PROFILE_COLLECTION)
       .doc(PROFILE_DOC)
       .get();
-    return buildProfileData(
-      effectiveUserId,
-      snap.exists,
-      snap.exists ? ((snap.data() as Record<string, unknown>) ?? {}) : null,
-    );
+    return {
+      value: buildProfileData(
+        effectiveUserId,
+        snap.exists,
+        snap.exists ? ((snap.data() as Record<string, unknown>) ?? {}) : null,
+      ),
+      readsCount: 1,
+    };
   });
 }
 
@@ -264,6 +387,7 @@ async function getLatestSnapshotDateForCandidate(
       .doc(candidateId)
       .collection(SNAPSHOTS_COLLECTION);
     const topSnap = await colRef.orderBy("date", "desc").limit(1).select("date").get();
+    recordServerFirestoreOp("read", Math.max(1, topSnap.size));
     if (topSnap.empty) return "";
 
     const rawTopDate = String(topSnap.docs[0].data()?.date ?? "");
@@ -273,6 +397,7 @@ async function getLatestSnapshotDateForCandidate(
 
     // Legacy non-ISO date format fallback (e.g. DD/MM/YYYY)
     const allDatesSnap = await colRef.select("date").get();
+    recordServerFirestoreOp("read", Math.max(1, allDatesSnap.size));
     let best = "";
     for (const doc of allDatesSnap.docs) {
       const norm = normalizeSnapshotDate(String(doc.data()?.date ?? ""));
@@ -285,53 +410,77 @@ async function getLatestSnapshotDateForCandidate(
 }
 
 export async function resolveEffectiveUserId(adminDb: Firestore, userId: string): Promise<string> {
-  return mcpCacheGetOrFetch(`uid:${userId}`, MCP_CACHE_TTL.EFFECTIVE_USER_ID, async () => {
+  return cachedAdminRead(`uid:${userId}`, MCP_CACHE_TTL.EFFECTIVE_USER_ID, "mcp:resolveUser", async () => {
     const initialUserDoc = adminDb.collection(USER_COLLECTION).doc(userId);
     const initialProfileSnap = await initialUserDoc
       .collection(PROFILE_COLLECTION)
       .doc(PROFILE_DOC)
       .get();
+    let readsCount = 1;
 
-    const candidateIds = new Set<string>([userId]);
+    const directCandidates = new Set<string>([userId]);
     if (initialProfileSnap.exists) {
-      const email = initialProfileSnap.data()?.email;
-      if (email) candidateIds.add(String(email));
-    }
-
-    if (!initialProfileSnap.exists || candidateIds.size === 1) {
-      try {
-        const allUsersSnap = await adminDb.collection(USER_COLLECTION).select().limit(10).get();
-        allUsersSnap.docs.forEach((doc) => candidateIds.add(doc.id));
-      } catch {
-        // Ignore listing error
+      if (mcpCacheGet(`u:${userId}:profile`) === undefined) {
+        primeProfileCache(
+          userId,
+          true,
+          (initialProfileSnap.data() as Record<string, unknown>) ?? {},
+        );
       }
+      const email = initialProfileSnap.data()?.email;
+      if (email) directCandidates.add(String(email));
     }
 
-    const candidates = Array.from(candidateIds);
-    const latestDates = await Promise.all(
-      candidates.map((cId) => getLatestSnapshotDateForCandidate(adminDb, cId)),
+    const directList = Array.from(directCandidates);
+    const directDates = await Promise.all(
+      directList.map((cId) => getLatestSnapshotDateForCandidate(adminDb, cId)),
     );
 
     let bestUserId = userId;
     let bestLatestDate = "";
-    candidates.forEach((cId, index) => {
-      const normDate = latestDates[index];
+    directList.forEach((cId, index) => {
+      const normDate = directDates[index];
       if (normDate > bestLatestDate) {
         bestLatestDate = normDate;
         bestUserId = cId;
       }
     });
 
-    if (bestUserId === userId && mcpCacheGet(`u:${userId}:profile`) === undefined) {
-      primeProfileCache(
-        userId,
-        initialProfileSnap.exists,
-        initialProfileSnap.exists ? ((initialProfileSnap.data() as Record<string, unknown>) ?? {}) : null,
+    // Fast exit: direct profile/email candidate already owns snapshot data — skip full users scan
+    if (initialProfileSnap.exists && bestLatestDate !== "") {
+      mcpCacheSet(`uid:${bestUserId}`, bestUserId, MCP_CACHE_TTL.EFFECTIVE_USER_ID);
+      return { value: bestUserId, readsCount };
+    }
+
+    // Fallback scan only when profile didn't exist or had no snapshots
+    const fallbackCandidates: string[] = [];
+    try {
+      const allUsersSnap = await adminDb.collection(USER_COLLECTION).select().limit(10).get();
+      readsCount += Math.max(1, allUsersSnap.size);
+      allUsersSnap.docs.forEach((doc) => {
+        if (!directCandidates.has(doc.id)) {
+          fallbackCandidates.push(doc.id);
+        }
+      });
+    } catch {
+      // Ignore listing error
+    }
+
+    if (fallbackCandidates.length > 0) {
+      const fallbackDates = await Promise.all(
+        fallbackCandidates.map((cId) => getLatestSnapshotDateForCandidate(adminDb, cId)),
       );
+      fallbackCandidates.forEach((cId, index) => {
+        const normDate = fallbackDates[index];
+        if (normDate > bestLatestDate) {
+          bestLatestDate = normDate;
+          bestUserId = cId;
+        }
+      });
     }
 
     mcpCacheSet(`uid:${bestUserId}`, bestUserId, MCP_CACHE_TTL.EFFECTIVE_USER_ID);
-    return bestUserId;
+    return { value: bestUserId, readsCount };
   });
 }
 
@@ -355,8 +504,10 @@ async function resolveContext(userId: string): Promise<{ adminDb: Firestore | nu
 }
 
 async function getPortfolioFallback(userId: string): Promise<PortfolioData> {
+  assertServerFirestoreAllowed("read", 1, "mcp:fallbackLoad");
   try {
     const res = await loadPortfolioFromFirestore(userId);
+    recordServerFirestoreOp("read", 1);
     return res.data;
   } catch (err) {
     console.error("[Aegis MCP] Fallback loadPortfolioFromFirestore error:", err);
@@ -387,31 +538,36 @@ export async function getHoldingsForUser(userId: string): Promise<Holding[]> {
     const portfolio = await getPortfolioFallback(userId);
     return portfolio.holdings;
   }
-  return mcpCacheGetOrFetch(`u:${effectiveUserId}:holdings`, MCP_CACHE_TTL.HOLDINGS, async () => {
+  return cachedAdminRead(`u:${effectiveUserId}:holdings`, MCP_CACHE_TTL.HOLDINGS, "mcp:holdings", async () => {
     const holdingsSnap = await adminDb
       .collection(USER_COLLECTION)
       .doc(effectiveUserId)
       .collection(HOLDINGS_COLLECTION)
       .orderBy("asset")
       .get();
-    return holdingsSnap.docs.map((doc) => mapHoldingDoc(doc.id, doc.data()));
+    return {
+      value: holdingsSnap.docs.map((doc) => mapHoldingDoc(doc.id, doc.data())),
+      readsCount: Math.max(1, holdingsSnap.size),
+    };
   });
 }
 
 async function getLatestSnapshotAdmin(adminDb: Firestore, effectiveUserId: string): Promise<Snapshot | null> {
-  return mcpCacheGetOrFetch(`u:${effectiveUserId}:latestSnapshot`, MCP_CACHE_TTL.SNAPSHOT, async () => {
+  return cachedAdminRead(`u:${effectiveUserId}:latestSnapshot`, MCP_CACHE_TTL.SNAPSHOT, "mcp:latestSnapshot", async () => {
     const colRef = adminDb
       .collection(USER_COLLECTION)
       .doc(effectiveUserId)
       .collection(SNAPSHOTS_COLLECTION);
     const topSnap = await colRef.orderBy("date", "desc").limit(1).get();
-    if (topSnap.empty) return null;
+    let readsCount = Math.max(1, topSnap.size);
+    if (topSnap.empty) return { value: null, readsCount };
 
     let targetDoc = topSnap.docs[0];
     const rawTopDate = String(targetDoc.data()?.date ?? "");
 
     if (!ISO_DATE_RE.test(rawTopDate.trim())) {
       const allDocs = await colRef.get();
+      readsCount += Math.max(1, allDocs.size);
       let bestDate = "";
       for (const doc of allDocs.docs) {
         const norm = normalizeSnapshotDate(String(doc.data()?.date ?? ""));
@@ -422,10 +578,17 @@ async function getLatestSnapshotAdmin(adminDb: Firestore, effectiveUserId: strin
       }
     }
 
-    const linesSnap = await targetDoc.ref.collection(HOLDING_SNAPSHOTS_COLLECTION).get();
-    const snapshot = mapSnapshotFromDocs(targetDoc.id, targetDoc.data(), linesSnap.docs);
+    const embedded = mapEmbeddedSnapshotDoc(targetDoc.id, targetDoc.data() || {});
+    let snapshot: Snapshot;
+    if (embedded) {
+      snapshot = embedded;
+    } else {
+      const linesSnap = await targetDoc.ref.collection(HOLDING_SNAPSHOTS_COLLECTION).get();
+      readsCount += Math.max(1, linesSnap.size);
+      snapshot = mapSnapshotFromDocs(targetDoc.id, targetDoc.data(), linesSnap.docs);
+    }
     mcpCacheSet(`u:${effectiveUserId}:snapshot:${snapshot.id}`, snapshot, MCP_CACHE_TTL.SNAPSHOT_BY_ID);
-    return snapshot;
+    return { value: snapshot, readsCount };
   });
 }
 
@@ -451,9 +614,10 @@ export async function getSnapshotByIdForUser(userId: string, snapshotId: string)
     return cachedLatest;
   }
 
-  return mcpCacheGetOrFetch(
+  return cachedAdminRead(
     `u:${effectiveUserId}:snapshot:${snapshotId}`,
     MCP_CACHE_TTL.SNAPSHOT_BY_ID,
+    "mcp:snapshotById",
     async () => {
       const snapDoc = await adminDb
         .collection(USER_COLLECTION)
@@ -461,9 +625,16 @@ export async function getSnapshotByIdForUser(userId: string, snapshotId: string)
         .collection(SNAPSHOTS_COLLECTION)
         .doc(snapshotId)
         .get();
-      if (!snapDoc.exists) return null;
+      let readsCount = 1;
+      if (!snapDoc.exists) return { value: null, readsCount };
+      const sData = snapDoc.data() || {};
+      const embedded = mapEmbeddedSnapshotDoc(snapDoc.id, sData);
+      if (embedded) {
+        return { value: embedded, readsCount };
+      }
       const linesSnap = await snapDoc.ref.collection(HOLDING_SNAPSHOTS_COLLECTION).get();
-      return mapSnapshotFromDocs(snapDoc.id, snapDoc.data() || {}, linesSnap.docs);
+      readsCount += Math.max(1, linesSnap.size);
+      return { value: mapSnapshotFromDocs(snapDoc.id, sData, linesSnap.docs), readsCount };
     },
   );
 }
@@ -541,7 +712,7 @@ export async function getSnapshotHealthForUser(
     };
   }
 
-  return mcpCacheGetOrFetch(`u:${effectiveUserId}:snapshotHealth`, MCP_CACHE_TTL.SNAPSHOT, async () => {
+  return cachedAdminRead(`u:${effectiveUserId}:snapshotHealth`, MCP_CACHE_TTL.SNAPSHOT, "mcp:snapshotHealth", async () => {
     const colRef = adminDb
       .collection(USER_COLLECTION)
       .doc(effectiveUserId)
@@ -551,29 +722,37 @@ export async function getSnapshotHealthForUser(
       colRef.count().get(),
       colRef.orderBy("date", "desc").limit(1).select("date").get(),
     ]);
+    let readsCount = 1 + Math.max(1, topSnap.size);
 
     const snapshotsCount = countSnap.data().count;
     if (topSnap.empty || snapshotsCount === 0) {
-      return { latestSnapshotDate: "None", snapshotsCount };
+      return { value: { latestSnapshotDate: "None", snapshotsCount }, readsCount };
     }
 
     const rawTopDate = String(topSnap.docs[0].data()?.date ?? "");
     if (ISO_DATE_RE.test(rawTopDate.trim())) {
       return {
-        latestSnapshotDate: normalizeSnapshotDate(rawTopDate) || "None",
-        snapshotsCount,
+        value: {
+          latestSnapshotDate: normalizeSnapshotDate(rawTopDate) || "None",
+          snapshotsCount,
+        },
+        readsCount,
       };
     }
 
     const allDatesSnap = await colRef.select("date").get();
+    readsCount += Math.max(1, allDatesSnap.size);
     let bestDate = "";
     for (const doc of allDatesSnap.docs) {
       const norm = normalizeSnapshotDate(String(doc.data()?.date ?? ""));
       if (norm > bestDate) bestDate = norm;
     }
     return {
-      latestSnapshotDate: bestDate || "None",
-      snapshotsCount,
+      value: {
+        latestSnapshotDate: bestDate || "None",
+        snapshotsCount,
+      },
+      readsCount,
     };
   });
 }
@@ -610,9 +789,10 @@ export async function getSnapshotSummariesForUser(
     }
   }
 
-  return mcpCacheGetOrFetch(
+  return cachedAdminRead(
     `u:${effectiveUserId}:snapshotSummaries:${limit}`,
     MCP_CACHE_TTL.SNAPSHOT,
+    "mcp:snapshotSummaries",
     async () => {
       const colRef = adminDb
         .collection(USER_COLLECTION)
@@ -620,6 +800,7 @@ export async function getSnapshotSummariesForUser(
         .collection(SNAPSHOTS_COLLECTION);
 
       const topSnap = await colRef.orderBy("date", "desc").limit(limit).get();
+      let readsCount = Math.max(1, topSnap.size);
       let selectedDocs = topSnap.docs;
 
       const hasNonIso = selectedDocs.some(
@@ -627,6 +808,7 @@ export async function getSnapshotSummariesForUser(
       );
       if (hasNonIso) {
         const allSnap = await colRef.get();
+        readsCount += Math.max(1, allSnap.size);
         selectedDocs = allSnap.docs
           .slice()
           .sort((a, b) => {
@@ -637,7 +819,7 @@ export async function getSnapshotSummariesForUser(
           .slice(0, limit);
       }
 
-      return Promise.all(
+      const value = await Promise.all(
         selectedDocs.map(async (snapDoc) => {
           const sData = snapDoc.data();
           const rawDate = String(sData.date ?? "");
@@ -645,7 +827,26 @@ export async function getSnapshotSummariesForUser(
           const notes = String(sData.notes ?? "");
 
           if (typeof sData.totalValue === "number" && Number.isFinite(sData.totalValue)) {
+            if (typeof sData.holdingsCount === "number" && Number.isFinite(sData.holdingsCount)) {
+              return {
+                id: snapDoc.id,
+                date,
+                totalValue: sData.totalValue,
+                notes,
+                holdingsCount: sData.holdingsCount,
+              };
+            }
+            if (Array.isArray(sData.lines)) {
+              return {
+                id: snapDoc.id,
+                date,
+                totalValue: sData.totalValue,
+                notes,
+                holdingsCount: sData.lines.length,
+              };
+            }
             const countSnap = await snapDoc.ref.collection(HOLDING_SNAPSHOTS_COLLECTION).count().get();
+            readsCount += 1;
             return {
               id: snapDoc.id,
               date,
@@ -655,10 +856,25 @@ export async function getSnapshotSummariesForUser(
             };
           }
 
+          if (Array.isArray(sData.lines)) {
+            const totalValue = sData.lines.reduce((sum: number, rawItem: unknown) => {
+              const row = (rawItem && typeof rawItem === "object" ? rawItem : {}) as Record<string, unknown>;
+              return sum + Number(row.value ?? 0);
+            }, 0);
+            return {
+              id: snapDoc.id,
+              date,
+              totalValue,
+              notes,
+              holdingsCount: sData.lines.length,
+            };
+          }
+
           const linesSnap = await snapDoc.ref
             .collection(HOLDING_SNAPSHOTS_COLLECTION)
             .select("value")
             .get();
+          readsCount += Math.max(1, linesSnap.size);
           const totalValue = linesSnap.docs.reduce(
             (sum, l) => sum + Number(l.data()?.value ?? 0),
             0,
@@ -672,6 +888,8 @@ export async function getSnapshotSummariesForUser(
           };
         }),
       );
+
+      return { value, readsCount };
     },
   );
 }
@@ -694,9 +912,10 @@ export async function getCashflowRecordsForUser(
   }
 
   if (year !== undefined) {
-    return mcpCacheGetOrFetch(
+    return cachedAdminRead(
       `u:${effectiveUserId}:cashflow:year:${year}`,
       MCP_CACHE_TTL.CASHFLOW,
+      "mcp:cashflowByYear",
       async () => {
         const snap = await adminDb
           .collection(USER_COLLECTION)
@@ -704,18 +923,24 @@ export async function getCashflowRecordsForUser(
           .collection(CASHFLOW_RECORDS_COLLECTION)
           .where("year", "==", year)
           .get();
-        return snap.docs.map((doc) => mapCashflowDoc(doc.id, doc.data()));
+        return {
+          value: snap.docs.map((doc) => mapCashflowDoc(doc.id, doc.data())),
+          readsCount: Math.max(1, snap.size),
+        };
       },
     );
   }
 
-  return mcpCacheGetOrFetch(`u:${effectiveUserId}:cashflow:all`, MCP_CACHE_TTL.CASHFLOW, async () => {
+  return cachedAdminRead(`u:${effectiveUserId}:cashflow:all`, MCP_CACHE_TTL.CASHFLOW, "mcp:cashflowAll", async () => {
     const snap = await adminDb
       .collection(USER_COLLECTION)
       .doc(effectiveUserId)
       .collection(CASHFLOW_RECORDS_COLLECTION)
       .get();
-    return snap.docs.map((doc) => mapCashflowDoc(doc.id, doc.data()));
+    return {
+      value: snap.docs.map((doc) => mapCashflowDoc(doc.id, doc.data())),
+      readsCount: Math.max(1, snap.size),
+    };
   });
 }
 
@@ -724,9 +949,10 @@ async function getMasterCategoryEntry(
   effectiveUserId: string,
   category: string,
 ): Promise<CachedMasterCategoryEntry> {
-  return mcpCacheGetOrFetch(
+  return cachedAdminRead<CachedMasterCategoryEntry>(
     `u:${effectiveUserId}:master:${category}`,
     MCP_CACHE_TTL.MASTER,
+    `mcp:master:${category}`,
     async () => {
       const colName = masterCollectionName(category);
       const snap = await adminDb
@@ -735,16 +961,23 @@ async function getMasterCategoryEntry(
         .collection(colName)
         .orderBy("name")
         .get();
+      const readsCount = Math.max(1, snap.size);
       if (!snap.empty) {
         return {
-          items: snap.docs.map((doc) => mapMasterDoc(doc.id, doc.data())),
-          fromFirestore: true,
+          value: {
+            items: snap.docs.map((doc) => mapMasterDoc(doc.id, doc.data())),
+            fromFirestore: true,
+          },
+          readsCount,
         };
       }
       const fallbackDefaults = emptyPortfolio().masters[category] ?? [];
       return {
-        items: fallbackDefaults,
-        fromFirestore: false,
+        value: {
+          items: fallbackDefaults,
+          fromFirestore: false,
+        },
+        readsCount,
       };
     },
   );
@@ -772,7 +1005,7 @@ export async function getPortfolioForUser(userId: string): Promise<PortfolioData
 
   const targetUserId = await resolveEffectiveUserId(adminDb, userId);
 
-  return mcpCacheGetOrFetch(`u:${targetUserId}:fullPortfolio`, MCP_CACHE_TTL.FULL_PORTFOLIO, async () => {
+  return cachedAdminRead(`u:${targetUserId}:fullPortfolio`, MCP_CACHE_TTL.FULL_PORTFOLIO, "mcp:fullPortfolio", async () => {
     const userRef = adminDb.collection(USER_COLLECTION).doc(targetUserId);
     const profileData = await getRawProfileDocCached(adminDb, targetUserId);
 
@@ -812,6 +1045,14 @@ export async function getPortfolioForUser(userId: string): Promise<PortfolioData
       userRef.collection(SHARE_TOKENS_COLLECTION).get(),
     ]);
 
+    let readsCount =
+      Math.max(1, snapshotsSnap.size) +
+      Math.max(1, incomeSourcesSnap.size) +
+      Math.max(1, expenseCategoriesSnap.size) +
+      Math.max(1, connectionsSnap.size) +
+      Math.max(1, autoAssetsSnap.size) +
+      Math.max(1, shareSnap.size);
+
     for (const [key, entry] of masterEntries) {
       if (entry.fromFirestore) {
         (data.masters as Record<string, MasterItem[]>)[key] = entry.items;
@@ -822,8 +1063,14 @@ export async function getPortfolioForUser(userId: string): Promise<PortfolioData
 
     const loadedSnapshots = await Promise.all(
       snapshotsSnap.docs.map(async (snapDoc) => {
+        const sData = snapDoc.data();
+        const embedded = mapEmbeddedSnapshotDoc(snapDoc.id, sData);
+        if (embedded) {
+          return embedded;
+        }
         const linesSnap = await snapDoc.ref.collection(HOLDING_SNAPSHOTS_COLLECTION).get();
-        return mapSnapshotFromDocs(snapDoc.id, snapDoc.data(), linesSnap.docs);
+        readsCount += Math.max(1, linesSnap.size);
+        return mapSnapshotFromDocs(snapDoc.id, sData, linesSnap.docs);
       }),
     );
 
@@ -869,7 +1116,7 @@ export async function getPortfolioForUser(userId: string): Promise<PortfolioData
       token: d.id,
     }));
 
-    return normalizePortfolioData(data);
+    return { value: normalizePortfolioData(data), readsCount };
   });
 }
 
@@ -893,7 +1140,9 @@ export async function addOrUpdateHolding(
       exists = true;
       currentData = cachedMatch as unknown as Record<string, unknown>;
     } else {
+      assertServerFirestoreAllowed("read", 1, "mcp:addOrUpdateHolding:get");
       const currentSnap = await holdingsCol.doc(holdingId).get();
+      recordServerFirestoreOp("read", 1);
       exists = currentSnap.exists;
       currentData = currentSnap.data() || {};
     }
@@ -906,7 +1155,9 @@ export async function addOrUpdateHolding(
         currentData = cachedMatch as unknown as Record<string, unknown>;
       }
     } else {
+      assertServerFirestoreAllowed("read", 1, "mcp:addOrUpdateHolding:query");
       const existing = await holdingsCol.where("asset", "==", holdingInput.asset).limit(1).get();
+      recordServerFirestoreOp("read", Math.max(1, existing.size));
       if (!existing.empty) {
         holdingId = existing.docs[0].id;
         exists = true;
@@ -956,8 +1207,11 @@ export async function addOrUpdateHolding(
     updatedAt: new Date().toISOString(),
   };
 
+  assertServerFirestoreAllowed("write", 1, "mcp:addOrUpdateHolding:set");
   await holdingDoc.set(updatedRecord, { merge: true });
+  recordServerFirestoreOp("write", 1);
   invalidateUserSlice(effectiveUserId, "holdings");
+  await bumpMcpSyncMeta(adminDb, effectiveUserId, ["holdings"]);
 
   return {
     success: true,
@@ -1045,9 +1299,17 @@ export async function batchUpdateHoldingsForUser(
       batch.set(holdingsCol.doc(holdingId), { ...patch, updatedAt: nowIso }, { merge: true }),
     );
   }
+  ops.push((batch) =>
+    batch.set(
+      adminDb.collection(USER_COLLECTION).doc(effectiveUserId).collection(PROFILE_COLLECTION).doc(PROFILE_DOC),
+      buildSyncMetaPatch(["holdings"]),
+      { merge: true },
+    ),
+  );
 
-  await commitAdminBatches(adminDb, ops);
+  await commitAdminBatches(adminDb, ops, "mcp:batchUpdateHoldings");
   invalidateUserSlice(effectiveUserId, "holdings");
+  invalidateUserSlice(effectiveUserId, "profile");
 
   return {
     success: true,
@@ -1147,7 +1409,9 @@ export async function upsertMasterItemForUser(
       existsInFirestore = true;
       prevData = cachedMatch as unknown as Record<string, unknown>;
     } else {
+      assertServerFirestoreAllowed("read", 1, `mcp:upsertMaster:${input.category}:get`);
       const prevSnap = await docRef.get();
+      recordServerFirestoreOp("read", 1);
       existsInFirestore = prevSnap.exists;
       prevData = prevSnap.data() || {};
     }
@@ -1196,6 +1460,7 @@ export async function upsertMasterItemForUser(
     (prevData.priceUnit ?? "toz") !== item.priceUnit;
 
   if (hasDocChanged) {
+    assertServerFirestoreAllowed("write", 1, `mcp:upsertMaster:${input.category}:set`);
     await docRef.set(
       {
         ...item,
@@ -1203,6 +1468,7 @@ export async function upsertMasterItemForUser(
       },
       { merge: true },
     );
+    recordServerFirestoreOp("write", 1);
     invalidateUserSlice(effectiveUserId, `master:${input.category}`);
   }
 
@@ -1210,19 +1476,29 @@ export async function upsertMasterItemForUser(
   let propagatedHoldingsCount = 0;
   if (previousName && previousName !== nextName) {
     const holdingField = holdingFieldByMasterKey[input.category] || input.category;
+    assertServerFirestoreAllowed("read", 1, `mcp:upsertMaster:${input.category}:propagateQuery`);
     const holdingsSnap = await userRef
       .collection(HOLDINGS_COLLECTION)
       .where(holdingField, "==", previousName)
       .get();
+    recordServerFirestoreOp("read", Math.max(1, holdingsSnap.size));
     if (!holdingsSnap.empty) {
       const nowIso = new Date().toISOString();
       const ops: Array<(batch: WriteBatch) => void> = holdingsSnap.docs.map((hDoc) => (batch) => {
         batch.set(hDoc.ref, { [holdingField]: nextName, updatedAt: nowIso }, { merge: true });
       });
       propagatedHoldingsCount = holdingsSnap.size;
-      await commitAdminBatches(adminDb, ops);
+      await commitAdminBatches(adminDb, ops, `mcp:upsertMaster:${input.category}:propagate`);
       invalidateUserSlice(effectiveUserId, "holdings");
     }
+  }
+
+  if (hasDocChanged || propagatedHoldingsCount > 0) {
+    await bumpMcpSyncMeta(
+      adminDb,
+      effectiveUserId,
+      propagatedHoldingsCount > 0 ? ["masters", "holdings"] : ["masters"],
+    );
   }
 
   return {
@@ -1255,23 +1531,36 @@ export async function deleteMasterItemForUser(
     if (!match) {
       return { success: false, message: `Item '${input.idOrName}' not found in '${input.category}'.` };
     }
+    assertServerFirestoreAllowed("delete", 1, `mcp:deleteMaster:${input.category}`);
     await colRef.doc(match.id).delete();
+    recordServerFirestoreOp("delete", 1);
     invalidateUserSlice(effectiveUserId, `master:${input.category}`);
+    await bumpMcpSyncMeta(adminDb, effectiveUserId, ["masters"]);
     return { success: true, message: `Deleted '${match.name || match.id}' from '${input.category}'.` };
   }
 
+  assertServerFirestoreAllowed("read", 1, `mcp:deleteMaster:${input.category}:get`);
   const direct = await colRef.doc(trimmed).get();
+  recordServerFirestoreOp("read", 1);
   if (direct.exists) {
+    assertServerFirestoreAllowed("delete", 1, `mcp:deleteMaster:${input.category}`);
     await direct.ref.delete();
+    recordServerFirestoreOp("delete", 1);
     invalidateUserSlice(effectiveUserId, `master:${input.category}`);
+    await bumpMcpSyncMeta(adminDb, effectiveUserId, ["masters"]);
     return { success: true, message: `Deleted '${input.idOrName}' from '${input.category}'.` };
   }
 
+  assertServerFirestoreAllowed("read", 1, `mcp:deleteMaster:${input.category}:query`);
   const exactByName = await colRef.where("name", "==", trimmed).limit(1).get();
+  recordServerFirestoreOp("read", Math.max(1, exactByName.size));
   if (!exactByName.empty) {
     const doc = exactByName.docs[0];
+    assertServerFirestoreAllowed("delete", 1, `mcp:deleteMaster:${input.category}`);
     await doc.ref.delete();
+    recordServerFirestoreOp("delete", 1);
     invalidateUserSlice(effectiveUserId, `master:${input.category}`);
+    await bumpMcpSyncMeta(adminDb, effectiveUserId, ["masters"]);
     return { success: true, message: `Deleted '${doc.data().name}' from '${input.category}'.` };
   }
 
@@ -1283,8 +1572,11 @@ export async function deleteMasterItemForUser(
     return { success: false, message: `Item '${input.idOrName}' not found in '${input.category}'.` };
   }
 
+  assertServerFirestoreAllowed("delete", 1, `mcp:deleteMaster:${input.category}`);
   await colRef.doc(byName.id).delete();
+  recordServerFirestoreOp("delete", 1);
   invalidateUserSlice(effectiveUserId, `master:${input.category}`);
+  await bumpMcpSyncMeta(adminDb, effectiveUserId, ["masters"]);
   return { success: true, message: `Deleted '${byName.name}' from '${input.category}'.` };
 }
 
@@ -1313,10 +1605,12 @@ export async function manageHoldingCategoriesForUser(
     const slugId = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "custom";
     const uniqueId = `${slugId}-${Math.random().toString(36).substring(2, 7)}`;
     const nextLabels = [...currentLabels, { id: uniqueId, name: cleanName }];
+    assertServerFirestoreAllowed("write", 1, "mcp:manageHoldingCategories:add");
     await profileRef.set(
-      { settings: { holdingLabels: nextLabels }, updatedAt: new Date().toISOString() },
+      { settings: { holdingLabels: nextLabels }, ...buildSyncMetaPatch(["profile"]), updatedAt: new Date().toISOString() },
       { merge: true },
     );
+    recordServerFirestoreOp("write", 1);
     invalidateUserSlice(effectiveUserId, "profile");
     return { success: true, added: { id: uniqueId, name: cleanName }, holdingLabels: nextLabels };
   }
@@ -1330,10 +1624,12 @@ export async function manageHoldingCategoriesForUser(
       return { success: true, holdingLabels: currentLabels };
     }
     const nextLabels = currentLabels.map((l) => (l.id === targetId ? { ...l, name: cleanName } : l));
+    assertServerFirestoreAllowed("write", 1, "mcp:manageHoldingCategories:rename");
     await profileRef.set(
-      { settings: { holdingLabels: nextLabels }, updatedAt: new Date().toISOString() },
+      { settings: { holdingLabels: nextLabels }, ...buildSyncMetaPatch(["profile"]), updatedAt: new Date().toISOString() },
       { merge: true },
     );
+    recordServerFirestoreOp("write", 1);
     invalidateUserSlice(effectiveUserId, "profile");
     return { success: true, holdingLabels: nextLabels };
   }
@@ -1392,6 +1688,7 @@ async function createMcpBackupWithPortfolio(
     masterAssets: (sanitized.masters.assets ?? []).length,
   };
 
+  assertServerFirestoreAllowed("write", 1, "mcp:createBackup");
   await adminDb
     .collection(USER_COLLECTION)
     .doc(effectiveUserId)
@@ -1405,6 +1702,7 @@ async function createMcpBackupWithPortfolio(
       summary,
       payloadJson: JSON.stringify(sanitized),
     });
+  recordServerFirestoreOp("write", 1);
 
   invalidateUserSlice(effectiveUserId, "backups:");
 
@@ -1438,9 +1736,10 @@ export async function listMcpBackups(
     }
   }
 
-  return mcpCacheGetOrFetch(
+  return cachedAdminRead(
     `u:${effectiveUserId}:backups:${limit}`,
     MCP_CACHE_TTL.BACKUPS,
+    "mcp:listBackups",
     async () => {
       const snap = await adminDb
         .collection(USER_COLLECTION)
@@ -1451,16 +1750,19 @@ export async function listMcpBackups(
         .select("label", "reason", "createdAt", "summary")
         .get();
 
-      return snap.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          label: String(data.label ?? "Backup"),
-          reason: String(data.reason ?? "manual"),
-          createdAt: String(data.createdAt ?? ""),
-          summary: (data.summary ?? {}) as Record<string, unknown>,
-        };
-      });
+      return {
+        value: snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            label: String(data.label ?? "Backup"),
+            reason: String(data.reason ?? "manual"),
+            createdAt: String(data.createdAt ?? ""),
+            summary: (data.summary ?? {}) as Record<string, unknown>,
+          };
+        }),
+        readsCount: Math.max(1, snap.size),
+      };
     },
   );
 }
@@ -1469,7 +1771,9 @@ export async function restoreMcpBackup(userId: string, backupId: string) {
   const adminDb = requireAdminDb();
   const effectiveUserId = await resolveEffectiveUserId(adminDb, userId);
   const userRef = adminDb.collection(USER_COLLECTION).doc(effectiveUserId);
+  assertServerFirestoreAllowed("read", 1, "mcp:restoreBackup:get");
   const backupDoc = await userRef.collection(BACKUPS_COLLECTION).doc(backupId).get();
+  recordServerFirestoreOp("read", 1);
   if (!backupDoc.exists) {
     throw new Error(`Backup '${backupId}' not found.`);
   }
@@ -1530,7 +1834,14 @@ export async function restoreMcpBackup(userId: string, backupId: string) {
   }
 
   if (ops.length > 0) {
-    await commitAdminBatches(adminDb, ops);
+    ops.push((batch) =>
+      batch.set(
+        userRef.collection(PROFILE_COLLECTION).doc(PROFILE_DOC),
+        buildSyncMetaPatch(["profile", "masters", "holdings"]),
+        { merge: true },
+      ),
+    );
+    await commitAdminBatches(adminDb, ops, "mcp:restoreBackup");
   }
 
   invalidateUserDataCache(effectiveUserId);
@@ -1560,7 +1871,9 @@ export async function recordCashflow(
   const userRef = adminDb.collection(USER_COLLECTION).doc(effectiveUserId);
   const docId = `${entry.year}-${String(entry.month).padStart(2, "0")}`;
   const recordDoc = userRef.collection(CASHFLOW_RECORDS_COLLECTION).doc(docId);
+  assertServerFirestoreAllowed("read", 1, "mcp:recordCashflow:get");
   const snap = await recordDoc.get();
+  recordServerFirestoreOp("read", 1);
 
   const recordData = snap.exists
     ? snap.data()
@@ -1593,8 +1906,11 @@ export async function recordCashflow(
   }
 
   recordData!.updatedAt = new Date().toISOString();
+  assertServerFirestoreAllowed("write", 1, "mcp:recordCashflow:set");
   await recordDoc.set(recordData!, { merge: true });
+  recordServerFirestoreOp("write", 1);
   invalidateUserSlice(effectiveUserId, "cashflow:");
+  await bumpMcpSyncMeta(adminDb, effectiveUserId, ["cashflow"]);
 
   return {
     success: true,

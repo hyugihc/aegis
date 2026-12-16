@@ -46,3 +46,4 @@ ibkr-gateway/logs/
 
 # local dev share cache
 .aegis-local-shares.json
+.aegis-quota-guard.json

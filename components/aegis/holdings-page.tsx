@@ -1,7 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { flexRender, getCoreRowModel, getFilteredRowModel, getPaginationRowModel, getSortedRowModel, useReactTable, type Column, type ColumnDef, type ColumnFiltersState, type ColumnOrderState, type RowSelectionState, type SortingState, type VisibilityState } from "@tanstack/react-table";
+import { useCallback, useMemo, useState } from "react";
+import { flexRender, getCoreRowModel, getFilteredRowModel, getPaginationRowModel, getSortedRowModel, useReactTable, type Column, type ColumnDef, type ColumnFiltersState, type ColumnOrderState, type RowSelectionState, type SortingState, type Updater, type VisibilityState } from "@tanstack/react-table";
 import { AlertTriangle, Eye, EyeOff, GripVertical, Link2, Pencil, Plus, Save, Search, Trash2 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { defaultColumnOrder, formInputClass, formSelectClass, lockedColumnIds } from "@/components/aegis/constants";
@@ -15,6 +15,33 @@ type DeleteRequest = {
   title: string;
 };
 
+/**
+ * Resolves the active holdings table column order, keeping locked columns pinned
+ * at the start and merging any newly added or missing columns safely.
+ */
+function resolveHoldingsColumnOrder(savedOrder: string[] | undefined, allColumnIds: string[]): string[] {
+  const validSet = new Set(allColumnIds);
+  const locked = lockedColumnIds.filter((id) => validSet.has(id));
+  const lockedSet = new Set(locked);
+
+  const ordered: string[] = [...locked];
+  const seen = new Set(locked);
+
+  const addIfValid = (id: string) => {
+    if (!validSet.has(id) || lockedSet.has(id) || seen.has(id)) return;
+    seen.add(id);
+    ordered.push(id);
+  };
+
+  if (savedOrder && savedOrder.length > 0) {
+    savedOrder.forEach(addIfValid);
+  }
+  defaultColumnOrder.forEach(addIfValid);
+  allColumnIds.forEach(addIfValid);
+
+  return ordered;
+}
+
 export function HoldingsPage({
   data,
   onChange,
@@ -27,7 +54,6 @@ export function HoldingsPage({
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([{ id: "active", value: "true" }]);
   const [sorting, setSorting] = useState<SortingState>([{ id: "active", desc: true }]);
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({});
-  const [columnOrder, setColumnOrder] = useState<ColumnOrderState>(defaultColumnOrder);
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
   const [draggingColumnId, setDraggingColumnId] = useState("");
   const [editing, setEditing] = useState<Holding | null>(null);
@@ -172,6 +198,41 @@ export function HoldingsPage({
     [data, formatSensitiveCurrency, holdingValues, holdingLabels],
   );
 
+  const allColumnIds = useMemo(
+    () =>
+      columns
+        .map((col) => col.id ?? ("accessorKey" in col && typeof col.accessorKey === "string" ? col.accessorKey : ""))
+        .filter(Boolean),
+    [columns],
+  );
+
+  const columnOrder = useMemo<ColumnOrderState>(
+    () => resolveHoldingsColumnOrder(data.settings.holdingsColumnOrder, allColumnIds),
+    [data.settings.holdingsColumnOrder, allColumnIds],
+  );
+
+  const persistColumnOrder = useCallback(
+    (nextOrder: ColumnOrderState) => {
+      const normalized = resolveHoldingsColumnOrder(nextOrder, allColumnIds);
+      onChange({
+        ...data,
+        settings: {
+          ...data.settings,
+          holdingsColumnOrder: normalized,
+        },
+      });
+    },
+    [allColumnIds, data, onChange],
+  );
+
+  const handleColumnOrderChange = useCallback(
+    (updater: Updater<ColumnOrderState>) => {
+      const next = typeof updater === "function" ? updater(columnOrder) : updater;
+      persistColumnOrder(next);
+    },
+    [columnOrder, persistColumnOrder],
+  );
+
   const table = useReactTable({
     data: data.holdings,
     columns,
@@ -180,7 +241,7 @@ export function HoldingsPage({
     onColumnFiltersChange: setColumnFilters,
     onSortingChange: setSorting,
     onColumnVisibilityChange: setColumnVisibility,
-    onColumnOrderChange: setColumnOrder,
+    onColumnOrderChange: handleColumnOrderChange,
     onRowSelectionChange: setRowSelection,
     enableRowSelection: true,
     getCoreRowModel: getCoreRowModel(),
@@ -276,15 +337,13 @@ export function HoldingsPage({
   function moveColumn(targetColumnId: string) {
     if (!draggingColumnId || draggingColumnId === targetColumnId) return;
     if (lockedColumnIds.includes(draggingColumnId) || lockedColumnIds.includes(targetColumnId)) return;
-    setColumnOrder((current) => {
-      const next = [...current];
-      const from = next.indexOf(draggingColumnId);
-      const to = next.indexOf(targetColumnId);
-      if (from < 0 || to < 0) return current;
-      next.splice(from, 1);
-      next.splice(to, 0, draggingColumnId);
-      return next;
-    });
+    const next = [...columnOrder];
+    const from = next.indexOf(draggingColumnId);
+    const to = next.indexOf(targetColumnId);
+    if (from < 0 || to < 0) return;
+    next.splice(from, 1);
+    next.splice(to, 0, draggingColumnId);
+    persistColumnOrder(next);
   }
 
   return (

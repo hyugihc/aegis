@@ -296,6 +296,9 @@ export async function loadPortfolioFromFirestore(userId: string, fallbackUid?: s
         apiKey: String(settings.mcp?.apiKey ?? ""),
       },
       simulator: normalizeSimulatorSettings(settings.simulator),
+      holdingsColumnOrder: Array.isArray(settings.holdingsColumnOrder)
+        ? settings.holdingsColumnOrder.map(String).map((id: string) => id.trim()).filter(Boolean)
+        : data.settings.holdingsColumnOrder,
     };
 
     if (

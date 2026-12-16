@@ -351,6 +351,7 @@ export type PortfolioData = {
       apiKey: string;
     };
     simulator?: SimulatorSettings;
+    holdingsColumnOrder?: string[];
   };
   shareTokens: Array<{
     token: string;
@@ -695,6 +696,9 @@ export function normalizePortfolioData(data: PortfolioData): PortfolioData {
         ? data.settings.holdingLabels.map((l) => ({ id: String(l.id), name: String(l.name) }))
         : defaults.settings.holdingLabels,
       simulator: normalizeSimulatorSettings(data.settings?.simulator),
+      holdingsColumnOrder: Array.isArray(data.settings?.holdingsColumnOrder)
+        ? Array.from(new Set(data.settings.holdingsColumnOrder.map(String).map((id) => id.trim()).filter(Boolean)))
+        : undefined,
     },
     shareTokens: (data.shareTokens ?? []).map((token) => ({
       token: String(token.token ?? ""),
@@ -792,6 +796,9 @@ function clonePortfolioData(data: PortfolioData): PortfolioData {
         targetAllocations: { ...data.settings.dss.targetAllocations },
         rebalanceThresholds: { ...data.settings.dss.rebalanceThresholds },
       },
+      ...(data.settings.holdingsColumnOrder
+        ? { holdingsColumnOrder: [...data.settings.holdingsColumnOrder] }
+        : {}),
     },
     shareTokens: data.shareTokens.map((token) => ({ ...token })),
     holdings: data.holdings.map((holding) => ({ ...holding })),

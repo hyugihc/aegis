@@ -1,13 +1,17 @@
 import {
   breakdown,
+  emptyPortfolio,
   getHoldingLabels,
-  latestSnapshot,
   lineRows,
 } from "@/lib/portfolio";
 import { buildDssPayload } from "@/lib/dss";
 import { resolveLivePrices } from "@/lib/prices/live-engine";
 import {
-  getPortfolioForUser,
+  getPortfolioSummaryContext,
+  getDssContext,
+  getCashflowRecordsForUser,
+  getSnapshotSummariesForUser,
+  getProfileAndSettingsForUser,
   addOrUpdateHolding,
   batchUpdateHoldingsForUser,
   recordCashflow,
@@ -35,22 +39,24 @@ export async function executeAegisTool(
   try {
     switch (toolName) {
       case "aegis_get_portfolio_summary": {
-        const portfolio = await getPortfolioForUser(userId);
-        const latest = portfolio.snapshots[0] ?? latestSnapshot(portfolio);
-        const rows = lineRows(portfolio, latest);
+        const ctx = await getPortfolioSummaryContext(userId);
+        const shell = emptyPortfolio();
+        shell.holdings = ctx.holdings;
+        const latest = ctx.latestSnapshot ?? undefined;
+        const rows = lineRows(shell, latest);
         const totalVal = latest ? latest.totalValue : rows.reduce((s, r) => s + r.value, 0);
 
         const categoryBreakdown = breakdown(rows, "accountCategory");
         const platformBreakdown = breakdown(rows, "platform");
 
         const summary = {
-          user: portfolio.profile.displayName || userId,
+          user: ctx.profile.displayName || userId,
           currency: "IDR",
           totalNetWorth: formatIdr(totalVal),
           totalNetWorthRaw: totalVal,
           latestSnapshotDate: latest?.date ?? "No snapshot recorded yet",
-          totalHoldingsCount: portfolio.holdings.length,
-          activeHoldingsCount: portfolio.holdings.filter((h) => h.active).length,
+          totalHoldingsCount: ctx.holdings.length,
+          activeHoldingsCount: ctx.holdings.filter((h) => h.active).length,
           assetAllocation: categoryBreakdown.map((item) => ({
             category: item.name,
             value: formatIdr(item.value),
@@ -74,13 +80,16 @@ export async function executeAegisTool(
       }
 
       case "aegis_list_holdings": {
-        const portfolio = await getPortfolioForUser(userId);
-        const latest = portfolio.snapshots[0] ?? latestSnapshot(portfolio);
-        const rows = lineRows(portfolio, latest);
+        const ctx = await getPortfolioSummaryContext(userId);
+        const shell = emptyPortfolio();
+        shell.holdings = ctx.holdings;
+        const latest = ctx.latestSnapshot ?? undefined;
+        const rows = lineRows(shell, latest);
+        const rowByHoldingId = new Map(rows.map((r) => [r.holdingId, r]));
         const activeOnly = args.activeOnly ?? true;
-        const holdingLabels = getHoldingLabels(portfolio.settings);
+        const holdingLabels = getHoldingLabels(ctx.settings);
 
-        let holdings = portfolio.holdings;
+        let holdings = ctx.holdings;
         if (activeOnly) {
           holdings = holdings.filter((h) => h.active);
         }
@@ -94,7 +103,7 @@ export async function executeAegisTool(
         }
 
         const enrichedHoldings = holdings.map((h) => {
-          const line = rows.find((r) => r.holdingId === h.id);
+          const line = rowByHoldingId.get(h.id);
           const customLabels: Record<string, string> = {};
           holdingLabels.forEach((lbl) => {
             const val = (h as Record<string, unknown>)[lbl.id];
@@ -138,8 +147,9 @@ export async function executeAegisTool(
       }
 
       case "aegis_run_dss_rebalance": {
-        const portfolio = await getPortfolioForUser(userId);
-        const dss = buildDssPayload(portfolio, args.snapshotId ? String(args.snapshotId) : undefined);
+        const snapshotId = args.snapshotId ? String(args.snapshotId) : undefined;
+        const { portfolioShell } = await getDssContext(userId, snapshotId);
+        const dss = buildDssPayload(portfolioShell, snapshotId);
         if (!dss) {
           return { text: "No snapshot data available in Aegis to run DSS rebalance analysis." };
         }
@@ -192,11 +202,8 @@ export async function executeAegisTool(
       }
 
       case "aegis_get_cashflow": {
-        const portfolio = await getPortfolioForUser(userId);
-        let records = portfolio.cashflow.records;
-        if (args.year) {
-          records = records.filter((r) => r.year === Number(args.year));
-        }
+        const yearFilter = args.year ? Number(args.year) : undefined;
+        const records = await getCashflowRecordsForUser(userId, yearFilter);
 
         const summary = records.map((rec) => {
           const totalIncome = rec.incomes.reduce((s, i) => s + (Number(i.amount) || 0), 0);
@@ -219,20 +226,16 @@ export async function executeAegisTool(
       }
 
       case "aegis_get_snapshots": {
-        const portfolio = await getPortfolioForUser(userId);
         const limit = Number(args.limit) || 12;
-        const snapshots = portfolio.snapshots
-          .slice()
-          .sort((a, b) => b.date.localeCompare(a.date))
-          .slice(0, limit)
-          .map((s) => ({
-            id: s.id,
-            date: s.date,
-            totalValue: formatIdr(s.totalValue),
-            totalValueRaw: s.totalValue,
-            notes: s.notes,
-            holdingsCount: s.lines.length,
-          }));
+        const summaries = await getSnapshotSummariesForUser(userId, limit);
+        const snapshots = summaries.map((s) => ({
+          id: s.id,
+          date: s.date,
+          totalValue: formatIdr(s.totalValue),
+          totalValueRaw: s.totalValue,
+          notes: s.notes,
+          holdingsCount: s.holdingsCount,
+        }));
 
         return { text: JSON.stringify({ count: snapshots.length, snapshots }, null, 2) };
       }
@@ -253,7 +256,7 @@ export async function executeAegisTool(
         const res = await addOrUpdateHolding(userId, {
           ...(args.id ? { id: String(args.id) } : {}),
           ...(args.active !== undefined ? { active: Boolean(args.active) } : {}),
-          asset: String(args.asset),
+          ...(args.asset !== undefined ? { asset: String(args.asset) } : {}),
           ...(args.assetSymbol !== undefined ? { assetSymbol: String(args.assetSymbol) } : {}),
           ...(args.assetType !== undefined ? { assetType: String(args.assetType) } : {}),
           ...(args.platform !== undefined ? { platform: String(args.platform) } : {}),
@@ -291,22 +294,31 @@ export async function executeAegisTool(
       }
 
       case "aegis_get_master_data": {
-        const masterData = await getMasterDataForUser(userId);
-        if (args.category) {
-          const cat = String(args.category);
+        const cat = args.category ? String(args.category) : undefined;
+        const masterData = await getMasterDataForUser(userId, cat);
+        if (cat) {
           return {
             text: JSON.stringify(
               {
                 category: cat,
                 items: masterData.masters[cat] || [],
-                availableCategories: Object.keys(masterData.masters),
+                availableCategories: masterData.availableCategories,
               },
               null,
               2,
             ),
           };
         }
-        return { text: JSON.stringify(masterData, null, 2) };
+        return {
+          text: JSON.stringify(
+            {
+              holdingLabels: masterData.holdingLabels,
+              masters: masterData.masters,
+            },
+            null,
+            2,
+          ),
+        };
       }
 
       case "aegis_upsert_master_item": {
@@ -333,7 +345,7 @@ export async function executeAegisTool(
 
       case "aegis_manage_holding_categories": {
         const res = await manageHoldingCategoriesForUser(userId, {
-          action: (args.action === "add" || args.action === "rename" ? args.action : "list"),
+          action: args.action === "add" || args.action === "rename" ? args.action : "list",
           id: args.id ? String(args.id) : undefined,
           name: args.name ? String(args.name) : undefined,
         });
@@ -341,7 +353,7 @@ export async function executeAegisTool(
       }
 
       case "aegis_test_asset_price": {
-        const portfolio = await getPortfolioForUser(userId);
+        const profileData = await getProfileAndSettingsForUser(userId);
         const sym = String(args.symbol || args.asset || "").trim().toUpperCase();
         const live = await resolveLivePrices({
           holdings: [
@@ -354,12 +366,12 @@ export async function executeAegisTool(
               priceUnit: args.priceUnit || "toz",
             },
           ],
-          alphaVantageApiKey: portfolio.settings.priceServices.alphaVantageApiKey,
-          finnhubApiKey: portfolio.settings.priceServices.finnhubApiKey,
-          metalsDevApiKey: portfolio.settings.priceServices.metalsDevApiKey,
-          coinGeckoApiKey: portfolio.settings.priceServices.coinGeckoApiKey,
-          coinMarketCapApiKey: portfolio.settings.priceServices.coinMarketCapApiKey,
-          twelveDataApiKey: portfolio.settings.priceServices.twelveDataApiKey,
+          alphaVantageApiKey: profileData.settings.priceServices.alphaVantageApiKey,
+          finnhubApiKey: profileData.settings.priceServices.finnhubApiKey,
+          metalsDevApiKey: profileData.settings.priceServices.metalsDevApiKey,
+          coinGeckoApiKey: profileData.settings.priceServices.coinGeckoApiKey,
+          coinMarketCapApiKey: profileData.settings.priceServices.coinMarketCapApiKey,
+          twelveDataApiKey: profileData.settings.priceServices.twelveDataApiKey,
         });
 
         const price = live.holdingPrices["mcp-test"] ?? live.prices[sym];
@@ -393,7 +405,7 @@ export async function executeAegisTool(
 
       case "aegis_list_backups": {
         const limit = Number(args.limit) || 15;
-        const backups = (await listMcpBackups(userId)).slice(0, limit);
+        const backups = await listMcpBackups(userId, limit);
         return { text: JSON.stringify({ count: backups.length, backups }, null, 2) };
       }
 

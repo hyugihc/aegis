@@ -78,8 +78,14 @@ export function AutoPortfolioPage({ data, onChange }: { data: PortfolioData; onC
       },
     });
 
-    // Save credentials securely
-    if (connection.hasCredentials) {
+    // Save credentials securely only when non-empty credentials are provided
+    const hasNonEmptyCredential = Boolean(
+      credentialDraft.apiKey.trim() ||
+      credentialDraft.apiSecret.trim() ||
+      credentialDraft.passphrase.trim() ||
+      credentialDraft.flexToken.trim(),
+    );
+    if (connection.hasCredentials && hasNonEmptyCredential) {
       try {
         setStatus("Saving credentials securely...");
         await saveSecureCredentials("auto_portfolio", connection.id, credentialDraft as Record<string, string>);
@@ -112,15 +118,19 @@ export function AutoPortfolioPage({ data, onChange }: { data: PortfolioData; onC
 
   async function syncConnection(connection: AutoPortfolioConnection) {
     let credentialDraft = credentials[connection.id];
-    
-    // If not in memory, try to load from secure storage
-    if (!credentialDraft && connection.hasCredentials) {
+    const hasInMemoryCreds = Boolean(
+      credentialDraft &&
+      (credentialDraft.apiKey?.trim() || credentialDraft.apiSecret?.trim() || credentialDraft.flexToken?.trim()),
+    );
+
+    // If not in memory, always try to load from secure storage (even if hasCredentials flag was out of sync)
+    if (!hasInMemoryCreds && connection.platform !== "bitcoin") {
       setStatus(`Loading credentials for ${connection.platform.toUpperCase()}...`);
       try {
         const secure = await getSecureCredentials("auto_portfolio", connection.id);
         if (secure) {
           credentialDraft = { ...emptyCredentials, ...secure };
-          setCredentials((current) => ({ ...current, [connection.id]: credentialDraft }));
+          setCredentials((current) => ({ ...current, [connection.id]: credentialDraft! }));
         }
       } catch {
         setStatus("Gagal mengambil credentials aman.");
@@ -130,6 +140,18 @@ export function AutoPortfolioPage({ data, onChange }: { data: PortfolioData; onC
 
     if (connection.platform === "ibkr" && !credentialDraft?.flexToken?.trim()) {
       setStatus("Flex Web Service Token belum tersimpan. Klik Edit credentials untuk mengisinya.");
+      return;
+    }
+
+    if (
+      connection.platform !== "bitcoin" &&
+      connection.platform !== "wallet" &&
+      connection.platform !== "ibkr" &&
+      (!credentialDraft?.apiKey?.trim() ||
+        !credentialDraft?.apiSecret?.trim() ||
+        (connection.platform === "okx" && !credentialDraft?.passphrase?.trim()))
+    ) {
+      setStatus(`API credentials untuk ${connection.platform.toUpperCase()} belum tersimpan atau kosong. Klik Edit credentials untuk mengisi API Key & Secret Key.`);
       return;
     }
 
@@ -215,7 +237,7 @@ export function AutoPortfolioPage({ data, onChange }: { data: PortfolioData; onC
 
   function openEditor(connection: AutoPortfolioConnection) {
     setEditing(connection);
-    if (connection.hasCredentials && !credentials[connection.id]) {
+    if (connection.platform !== "bitcoin" && !credentials[connection.id]) {
       getSecureCredentials("auto_portfolio", connection.id)
         .then((secure) => {
           if (secure) {
@@ -443,11 +465,18 @@ function ConnectionEditor({
       return;
     }
 
+    const keepExistingCredentials =
+      Boolean(draft.hasCredentials) &&
+      Object.keys(credentialEdits).length === 0 &&
+      !credentials.apiKey.trim() &&
+      !credentials.apiSecret.trim() &&
+      !credentials.flexToken.trim();
+
     onSave(
       {
         ...draft,
-        hasCredentials: requiresCredentials ? hasCredentials : false,
-        status: hasCredentials ? draft.status : "pending",
+        hasCredentials: requiresCredentials ? (hasCredentials || keepExistingCredentials) : false,
+        status: hasCredentials || keepExistingCredentials ? draft.status : "pending",
       },
       credentialDraft,
     );

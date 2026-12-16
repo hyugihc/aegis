@@ -1,6 +1,16 @@
 import type { NextRequest } from "next/server";
 import { getAdminFirestore } from "@/lib/mcp/firebase-admin";
-import { resolveEffectiveUserId } from "@/lib/mcp/portfolio-service";
+import {
+  MCP_CACHE_TTL,
+  mcpCacheGet,
+  mcpCacheInvalidateKey,
+  mcpCacheSet,
+} from "@/lib/mcp/cache";
+import {
+  getRawProfileDocCached,
+  primeProfileCache,
+  resolveEffectiveUserId,
+} from "@/lib/mcp/portfolio-service";
 
 export const mcpCorsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -8,6 +18,19 @@ export const mcpCorsHeaders: Record<string, string> = {
   "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key, X-User-Id, Last-Event-ID, Mcp-Session-Id, Accept",
   "Access-Control-Expose-Headers": "Content-Type, Authorization, Mcp-Session-Id",
 };
+
+interface McpSettingsShape {
+  enabled?: boolean;
+  apiKey?: unknown;
+}
+
+function extractMcpSettings(rawData: Record<string, unknown> | null): McpSettingsShape | undefined {
+  const settings = rawData?.settings;
+  if (!settings || typeof settings !== "object") return undefined;
+  const mcp = (settings as Record<string, unknown>).mcp;
+  if (!mcp || typeof mcp !== "object") return undefined;
+  return mcp as McpSettingsShape;
+}
 
 export async function resolveMcpUserAndAuth(
   request: NextRequest,
@@ -52,9 +75,9 @@ export async function resolveMcpUserAndAuth(
     try {
       if (candidateUserId) {
         const effectiveId = await resolveEffectiveUserId(adminDb, candidateUserId);
-        const snap = await adminDb.collection("users").doc(effectiveId).collection("aegis_profile").doc("main").get();
-        if (snap.exists) {
-          const mcpSettings = snap.data()?.settings?.mcp;
+        const profileData = await getRawProfileDocCached(adminDb, effectiveId);
+        if (profileData.exists) {
+          const mcpSettings = extractMcpSettings(profileData.rawData);
           if (mcpSettings?.enabled === false) {
             return {
               authenticated: false,
@@ -81,17 +104,44 @@ export async function resolveMcpUserAndAuth(
       }
 
       if (providedToken) {
-        const usersSnap = await adminDb.collection("users").limit(20).get();
-        for (const uDoc of usersSnap.docs) {
-          const profileSnap = await uDoc.ref.collection("aegis_profile").doc("main").get();
-          if (profileSnap.exists) {
-            const mcpSettings = profileSnap.data()?.settings?.mcp;
+        const tokenCacheKey = `tok:${providedToken}`;
+        const cachedUserId = mcpCacheGet<string>(tokenCacheKey);
+        if (cachedUserId) {
+          const cachedProfile = await getRawProfileDocCached(adminDb, cachedUserId);
+          const mcpSettings = extractMcpSettings(cachedProfile.rawData);
+          const userMcpKey = String(mcpSettings?.apiKey ?? "").trim();
+          if (cachedProfile.exists && userMcpKey === providedToken) {
+            if (mcpSettings?.enabled === false) {
+              return { authenticated: false, userId: "", error: "MCP connector is disabled for this account." };
+            }
+            return { authenticated: true, userId: cachedUserId };
+          }
+          mcpCacheInvalidateKey(tokenCacheKey);
+        }
+
+        const usersSnap = await adminDb.collection("users").select().limit(20).get();
+        if (!usersSnap.empty) {
+          const profileRefs = usersSnap.docs.map((uDoc) =>
+            uDoc.ref.collection("aegis_profile").doc("main"),
+          );
+          const profileSnaps = await adminDb.getAll(...profileRefs);
+
+          for (let i = 0; i < profileSnaps.length; i++) {
+            const profileSnap = profileSnaps[i];
+            const uDocId = usersSnap.docs[i].id;
+            if (!profileSnap.exists) continue;
+
+            const raw = (profileSnap.data() as Record<string, unknown>) ?? {};
+            primeProfileCache(uDocId, true, raw);
+
+            const mcpSettings = extractMcpSettings(raw);
             const userMcpKey = String(mcpSettings?.apiKey ?? "").trim();
             if (userMcpKey && userMcpKey === providedToken) {
               if (mcpSettings?.enabled === false) {
                 return { authenticated: false, userId: "", error: "MCP connector is disabled for this account." };
               }
-              return { authenticated: true, userId: uDoc.id };
+              mcpCacheSet(tokenCacheKey, uDocId, MCP_CACHE_TTL.AUTH_TOKEN_USER);
+              return { authenticated: true, userId: uDocId };
             }
           }
         }

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { AEGIS_MCP_TOOLS, executeAegisTool } from "@/lib/mcp/tools";
 import { getAdminFirestore } from "@/lib/mcp/firebase-admin";
-import { getPortfolioForUser } from "@/lib/mcp/portfolio-service";
+import { getSnapshotHealthForUser } from "@/lib/mcp/portfolio-service";
 import { mcpCorsHeaders, resolveMcpUserAndAuth } from "@/lib/mcp/auth";
 
 export const runtime = "nodejs";
@@ -61,11 +61,7 @@ export async function GET(request: NextRequest) {
   let snapshotDebug: { latestSnapshotDate?: string; snapshotsCount?: number } = {};
   if (auth.authenticated && auth.userId) {
     try {
-      const p = await getPortfolioForUser(auth.userId);
-      snapshotDebug = {
-        latestSnapshotDate: p.snapshots[0]?.date || "None",
-        snapshotsCount: p.snapshots.length,
-      };
+      snapshotDebug = await getSnapshotHealthForUser(auth.userId);
     } catch {
       // Ignore if error during debug query
     }
@@ -124,14 +120,24 @@ export async function POST(request: NextRequest) {
     "Mcp-Session-Id": sessionHeader,
   };
 
+  let authPromise: ReturnType<typeof resolveMcpUserAndAuth> | null = null;
+  const getAuth = () => {
+    if (!authPromise) {
+      authPromise = resolveMcpUserAndAuth(request);
+    }
+    return authPromise;
+  };
+
   if (Array.isArray(body)) {
     const responses = (
-      await Promise.all(body.map((req) => handleSingleRpcRequest((req ?? {}) as Record<string, unknown>, request)))
+      await Promise.all(
+        body.map((req) => handleSingleRpcRequest((req ?? {}) as Record<string, unknown>, getAuth)),
+      )
     ).filter(Boolean);
     return NextResponse.json(responses, { headers: responseHeaders });
   }
 
-  const response = await handleSingleRpcRequest((body ?? {}) as Record<string, unknown>, request);
+  const response = await handleSingleRpcRequest((body ?? {}) as Record<string, unknown>, getAuth);
   if (!response) {
     return new NextResponse(null, { status: 202, headers: responseHeaders });
   }
@@ -139,7 +145,10 @@ export async function POST(request: NextRequest) {
   return NextResponse.json(response, { headers: responseHeaders });
 }
 
-async function handleSingleRpcRequest(rpc: Record<string, unknown>, request: NextRequest) {
+async function handleSingleRpcRequest(
+  rpc: Record<string, unknown>,
+  getAuth: () => ReturnType<typeof resolveMcpUserAndAuth>,
+) {
   const id = rpc?.id as string | number | null | undefined;
   const method = typeof rpc?.method === "string" ? rpc.method : undefined;
   const params = (rpc?.params && typeof rpc.params === "object" ? rpc.params : {}) as Record<string, unknown>;
@@ -189,7 +198,7 @@ async function handleSingleRpcRequest(rpc: Record<string, unknown>, request: Nex
   }
 
   if (method === "tools/call") {
-    const auth = await resolveMcpUserAndAuth(request);
+    const auth = await getAuth();
     if (!auth.authenticated) {
       return {
         jsonrpc: "2.0",

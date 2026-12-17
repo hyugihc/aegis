@@ -10,6 +10,7 @@ import {
   CalendarDays,
   Calculator,
   ChevronDown,
+  Info,
   Landmark,
   Link2,
   LogIn,
@@ -306,10 +307,10 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   const themeFirePhase = getThemeFirePhase(theme);
   const publicFallbackFirePhase: FirePhaseKey =
     appRelease.codeName === "Dawn" ||
-    appRelease.codeName === "Ember" ||
-    appRelease.codeName === "Horizon" ||
-    appRelease.codeName === "Aura" ||
-    appRelease.codeName === "Aether"
+      appRelease.codeName === "Ember" ||
+      appRelease.codeName === "Horizon" ||
+      appRelease.codeName === "Aura" ||
+      appRelease.codeName === "Aether"
       ? appRelease.codeName
       : "Ember";
   const effectiveFirePhase = themeFirePhase ?? (!user && isPublicRoute ? publicFallbackFirePhase : null);
@@ -383,17 +384,19 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                       <span>Roadmap</span>
                     </Link>
                   )}
-                  <button
-                    type="button"
-                    onClick={toggleDisplayCurrency}
-                    aria-label={`Ubah tampilan mata uang ke ${displayCurrency === "IDR" ? "USD" : "IDR"}`}
-                    title={`Tampilan nominal: ${displayCurrency} (1 USD ≈ Rp ${Math.round(usdIdrRate).toLocaleString("id-ID")}) — klik untuk ganti ke ${displayCurrency === "IDR" ? "USD" : "IDR"}`}
-                    className="inline-flex h-8 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-white/10 bg-white/5 px-2.5 text-xs font-semibold text-amber-200 transition hover:border-amber-400/40 hover:text-white cursor-pointer"
-                  >
-                    <span className={displayCurrency === "IDR" ? "text-amber-300" : "text-zinc-500"}>Rp</span>
-                    <span className="text-zinc-600">/</span>
-                    <span className={displayCurrency === "USD" ? "text-amber-300" : "text-zinc-500"}>$</span>
-                  </button>
+                  {!isPublicVersion && (
+                    <button
+                      type="button"
+                      onClick={toggleDisplayCurrency}
+                      aria-label={`Ubah tampilan mata uang ke ${displayCurrency === "IDR" ? "USD" : "IDR"}`}
+                      title={`Tampilan nominal: ${displayCurrency} (1 USD ≈ Rp ${Math.round(usdIdrRate).toLocaleString("id-ID")}) — klik untuk ganti ke ${displayCurrency === "IDR" ? "USD" : "IDR"}`}
+                      className="inline-flex h-8 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-white/10 bg-white/5 px-2.5 text-xs font-semibold text-amber-200 transition hover:border-amber-400/40 hover:text-white cursor-pointer"
+                    >
+                      <span className={displayCurrency === "IDR" ? "text-amber-300" : "text-zinc-500"}>Rp</span>
+                      <span className="text-zinc-600">/</span>
+                      <span className={displayCurrency === "USD" ? "text-amber-300" : "text-zinc-500"}>$</span>
+                    </button>
+                  )}
                   <Link
                     href="/"
                     className="inline-flex items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3.5 py-1.5 text-xs font-semibold text-amber-200 shadow-[0_0_15px_rgba(251,191,36,0.15)] transition-all hover:border-amber-400/60 hover:bg-amber-400/20 hover:text-white"
@@ -444,6 +447,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   const mobileNavItems = [
     ...navItems,
     { id: "settings", href: "/settings", Icon: Settings, label: "Settings" },
+    { id: "about", href: "/version", Icon: Info, label: "About" },
   ];
 
   const isActive = (href: string) => pathname === href;
@@ -477,6 +481,20 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
             </div>
 
             <div className="hidden shrink-0 items-center gap-1.5 xl:gap-2 lg:flex">
+              <button
+                type="button"
+                onClick={toggleDisplayCurrency}
+                aria-label={`Ubah tampilan mata uang ke ${displayCurrency === "IDR" ? "USD" : "IDR"}`}
+                title={`Tampilan nominal: ${displayCurrency} (1 USD ≈ Rp ${Math.round(usdIdrRate).toLocaleString("id-ID")}) — klik untuk ganti ke ${displayCurrency === "IDR" ? "USD" : "IDR"}`}
+                className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition cursor-pointer ${displayCurrency === "USD"
+                  ? "border-amber-400/40 bg-amber-400/10 text-amber-100"
+                  : "border-white/10 bg-white/5 text-zinc-400 hover:border-amber-500/30 hover:text-white"
+                  }`}
+              >
+                <span className="text-xs font-semibold leading-none">
+                  {displayCurrency === "USD" ? "$" : "Rp"}
+                </span>
+              </button>
               <button
                 type="button"
                 onClick={togglePrivacyMode}
@@ -539,6 +557,18 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                         <Settings size={14} className="shrink-0" />
                         <span>Settings</span>
                       </Link>
+                      <Link
+                        href="/version"
+                        role="menuitem"
+                        onClick={() => setIsAccountMenuOpen(false)}
+                        className={`flex h-9 w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs font-medium leading-none transition cursor-pointer ${isActive("/version")
+                          ? "bg-amber-400/15 text-amber-200"
+                          : "text-zinc-300 hover:bg-white/5 hover:text-white"
+                          }`}
+                      >
+                        <Info size={14} className="shrink-0" />
+                        <span>About</span>
+                      </Link>
                       <button
                         type="button"
                         role="menuitem"
@@ -549,7 +579,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                         className="flex h-9 w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs font-medium leading-none text-zinc-300 transition hover:bg-white/5 hover:text-white cursor-pointer"
                       >
                         <LogOut size={14} className="shrink-0" />
-                        <span>Log Out</span>
+                        <span className="text-xs font-medium leading-none">Log Out</span>
                       </button>
                     </div>
                   </div>
@@ -558,6 +588,20 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
             </div>
 
             <div className="flex items-center gap-1.5 lg:hidden">
+              <button
+                type="button"
+                onClick={toggleDisplayCurrency}
+                aria-label={`Ubah tampilan mata uang ke ${displayCurrency === "IDR" ? "USD" : "IDR"}`}
+                title={`Tampilan nominal: ${displayCurrency} (1 USD ≈ Rp ${Math.round(usdIdrRate).toLocaleString("id-ID")}) — klik untuk ganti ke ${displayCurrency === "IDR" ? "USD" : "IDR"}`}
+                className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/50 cursor-pointer ${displayCurrency === "USD"
+                  ? "border-amber-400/40 bg-amber-400/10 text-amber-100"
+                  : "border-white/10 bg-white/5 text-zinc-400 hover:bg-white/5 hover:text-white"
+                  }`}
+              >
+                <span className="text-xs font-semibold leading-none">
+                  {displayCurrency === "USD" ? "$" : "Rp"}
+                </span>
+              </button>
               <button
                 type="button"
                 onClick={togglePrivacyMode}

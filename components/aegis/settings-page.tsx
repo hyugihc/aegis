@@ -67,31 +67,31 @@ const navGroups: Array<{
   group: string;
   items: Array<{ id: SettingsTab; label: string; desc: string; Icon: typeof Settings }>;
 }> = [
-  {
-    group: "Workspace",
-    items: [
-      { id: "general", label: "General & Theme", desc: "Tema, mata uang & notifikasi", Icon: Settings },
-      { id: "masters", label: "Master Data", desc: "Assets, API harga & kategori", Icon: Database },
-      { id: "backup", label: "Backup & Restore", desc: "Ekspor ZIP/JSON & restore point", Icon: Archive },
-      { id: "quota", label: "Firebase Quota", desc: "Monitor read, write & delete harian", Icon: Gauge },
-    ],
-  },
-  {
-    group: "Integrations",
-    items: [
-      { id: "prices", label: "Price APIs", desc: "Provider harga gratis & API key", Icon: Globe2 },
-      { id: "ai", label: "AI Analyst", desc: "Model AI internal tab DSS", Icon: Brain },
-      { id: "mcp", label: "AI Connectors (MCP)", desc: "Claude, Gemini & ChatGPT", Icon: Cpu },
-      { id: "share", label: "Share Portfolio", desc: "Link publik read-only", Icon: Share2 },
-    ],
-  },
-  {
-    group: "Account",
-    items: [
-      { id: "account", label: "Security & Account", desc: "Password & hapus data akun", Icon: Shield },
-    ],
-  },
-];
+    {
+      group: "Workspace",
+      items: [
+        { id: "general", label: "General & Theme", desc: "Tema, mata uang & notifikasi", Icon: Settings },
+        { id: "masters", label: "Master Data", desc: "Assets, API harga & kategori", Icon: Database },
+        { id: "backup", label: "Backup & Restore", desc: "Ekspor ZIP/JSON & restore point", Icon: Archive },
+        { id: "quota", label: "Firebase Quota", desc: "Monitor read, write & delete harian", Icon: Gauge },
+      ],
+    },
+    {
+      group: "Integrations",
+      items: [
+        { id: "prices", label: "Price APIs", desc: "Provider harga gratis & API key", Icon: Globe2 },
+        { id: "ai", label: "AI Analyst", desc: "Model AI internal tab DSS", Icon: Brain },
+        { id: "mcp", label: "AI Connectors (MCP)", desc: "Claude, Gemini & ChatGPT", Icon: Cpu },
+        { id: "share", label: "Share Portfolio", desc: "Link publik read-only", Icon: Share2 },
+      ],
+    },
+    {
+      group: "Account",
+      items: [
+        { id: "account", label: "Security & Account", desc: "Password & hapus data akun", Icon: Shield },
+      ],
+    },
+  ];
 
 export function SettingsPage({
   data,
@@ -210,12 +210,10 @@ export function SettingsPage({
   const origin = typeof window !== "undefined" ? window.location.origin : "https://your-domain.vercel.app";
   const resolvedUid = userId || data.profile.email || "user";
   const mcpKey = data.settings.mcp?.apiKey || "";
-  const mcpEndpointUrl = `${origin}/api/mcp?userId=${encodeURIComponent(resolvedUid)}${
-    includeKeyInUrl && mcpKey ? `&key=${encodeURIComponent(mcpKey)}` : ""
-  }`;
-  const openApiSchemaUrl = `${origin}/api/mcp/openapi?userId=${encodeURIComponent(resolvedUid)}${
-    includeKeyInUrl && mcpKey ? `&key=${encodeURIComponent(mcpKey)}` : ""
-  }`;
+  const mcpEndpointUrl = `${origin}/api/mcp?userId=${encodeURIComponent(resolvedUid)}${includeKeyInUrl && mcpKey ? `&key=${encodeURIComponent(mcpKey)}` : ""
+    }`;
+  const openApiSchemaUrl = `${origin}/api/mcp/openapi?userId=${encodeURIComponent(resolvedUid)}${includeKeyInUrl && mcpKey ? `&key=${encodeURIComponent(mcpKey)}` : ""
+    }`;
 
   const geminiCliConfig = JSON.stringify(
     {
@@ -336,11 +334,10 @@ export function SettingsPage({
               );
             })()}
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold ${
-                mcpEnabled
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold ${mcpEnabled
                   ? "border-emerald-400/30 bg-emerald-500/10 text-emerald-300"
                   : "border-white/10 bg-black/20 text-zinc-400"
-              }`}
+                }`}
             >
               <span className={`h-1.5 w-1.5 rounded-full ${mcpEnabled ? "bg-emerald-400 animate-pulse" : "bg-zinc-500"}`} />
               MCP {mcpEnabled ? "Active" : "Paused"}
@@ -362,11 +359,10 @@ export function SettingsPage({
               type="button"
               onClick={() => setActiveTab(id)}
               aria-current={isActive ? "page" : undefined}
-              className={`flex min-w-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                isActive
+              className={`flex min-w-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${isActive
                   ? "border-amber-400/45 bg-amber-400/14 text-amber-100 shadow-[0_8px_20px_-14px_rgba(245,158,11,0.8)]"
                   : "border-white/10 bg-black/20 text-zinc-300 hover:border-amber-400/30 hover:text-white"
-              }`}
+                }`}
             >
               <Icon size={14} className={isActive ? "text-amber-300" : "text-zinc-400"} />
               {label}
@@ -392,11 +388,10 @@ export function SettingsPage({
                         key={id}
                         type="button"
                         onClick={() => setActiveTab(id)}
-                        className={`w-full rounded-lg border px-3 py-2.5 text-left transition flex items-start gap-2.5 ${
-                          isActive
+                        className={`w-full rounded-lg border px-3 py-2.5 text-left transition flex items-start gap-2.5 ${isActive
                             ? "border-amber-400/35 bg-amber-400/12 text-amber-100 shadow-[0_10px_28px_-20px_rgba(245,158,11,0.9)]"
                             : "border-transparent text-zinc-400 hover:border-white/10 hover:bg-white/5 hover:text-white"
-                        }`}
+                          }`}
                       >
                         <Icon size={16} className={`mt-0.5 shrink-0 ${isActive ? "text-amber-300" : ""}`} />
                         <span className="min-w-0">
@@ -429,11 +424,10 @@ export function SettingsPage({
                         key={item.id}
                         type="button"
                         onClick={() => setTheme(item.id as AppTheme)}
-                        className={`rounded-xl border p-4 text-left transition cursor-pointer ${
-                          isSelected
+                        className={`rounded-xl border p-4 text-left transition cursor-pointer ${isSelected
                             ? "border-amber-400/60 bg-amber-400/10 ring-1 ring-amber-400/35"
                             : "border-white/10 bg-black/20 hover:border-white/25"
-                        }`}
+                          }`}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div>
@@ -575,11 +569,10 @@ export function SettingsPage({
                           type="button"
                           onClick={() => setDisplayCurrency(currencyOption)}
                           aria-pressed={isSelected}
-                          className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition cursor-pointer ${
-                            isSelected
+                          className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition cursor-pointer ${isSelected
                               ? "bg-amber-400/20 text-amber-200 ring-1 ring-amber-400/45 shadow-sm"
                               : "text-zinc-400 hover:text-white"
-                          }`}
+                            }`}
                         >
                           <span>{currencyOption === "IDR" ? "Rp" : "$"}</span>
                           <span>{currencyOption}</span>
@@ -754,44 +747,6 @@ export function SettingsPage({
 
           {activeTab === "ai" ? (
             <SectionCard icon={<Brain size={18} />} title="AI Analyst" eyebrow="DSS">
-              <SectionCard icon={<Globe2 size={18} />} title="Display Currency" eyebrow="Mata Uang Tampilan">
-                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                  <div>
-                    <p className="text-sm font-medium text-white">
-                      Pilih mata uang tampilan nominal portofolio
-                    </p>
-                    <p className="mt-1 text-xs text-zinc-400">
-                      Kurs aktif: 1 USD ≈ Rp {Math.round(usdIdrRate).toLocaleString("id-ID")}
-                    </p>
-                  </div>
-                  <div
-                    role="group"
-                    aria-label="Pilih mata uang tampilan"
-                    className="inline-flex shrink-0 rounded-xl border border-white/10 bg-black/25 p-1"
-                  >
-                    {(["IDR", "USD"] as const).map((currencyOption) => {
-                      const isSelected = displayCurrency === currencyOption;
-                      return (
-                        <button
-                          key={currencyOption}
-                          type="button"
-                          onClick={() => setDisplayCurrency(currencyOption)}
-                          aria-pressed={isSelected}
-                          className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition cursor-pointer ${
-                            isSelected
-                              ? "bg-amber-400/20 text-amber-200 ring-1 ring-amber-400/45 shadow-sm"
-                              : "text-zinc-400 hover:text-white"
-                          }`}
-                        >
-                          <span>{currencyOption === "IDR" ? "Rp" : "$"}</span>
-                          <span>{currencyOption}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </SectionCard>
-
               <div className="grid gap-4 lg:grid-cols-2">
                 <label className="flex items-center justify-between gap-4 rounded-lg border border-white/10 bg-black/20 p-4 text-sm text-zinc-300">
                   <span>
@@ -1032,11 +987,10 @@ export function SettingsPage({
                         key={client.id}
                         type="button"
                         onClick={() => setMcpClient(client.id)}
-                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                          mcpClient === client.id
+                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${mcpClient === client.id
                             ? "border border-amber-400/40 bg-amber-400/15 text-amber-100"
                             : "border border-white/10 bg-white/5 text-zinc-400 hover:text-white"
-                        }`}
+                          }`}
                       >
                         {client.label}
                       </button>
@@ -1452,11 +1406,10 @@ function PasswordSettingsCard() {
 
         {status && (
           <div
-            className={`mt-3 rounded-md border p-3 text-xs flex items-start gap-2 ${
-              status.success
+            className={`mt-3 rounded-md border p-3 text-xs flex items-start gap-2 ${status.success
                 ? "border-emerald-400/25 bg-emerald-400/10 text-emerald-200"
                 : "border-rose-400/25 bg-rose-400/10 text-rose-100"
-            }`}
+              }`}
           >
             {status.success ? (
               <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
@@ -1556,11 +1509,10 @@ function DeleteAccountCard({ userId }: { userId: string }) {
 
         {status && (
           <div
-            className={`mt-3 rounded-md border p-3 text-xs flex items-start gap-2 ${
-              status.success
+            className={`mt-3 rounded-md border p-3 text-xs flex items-start gap-2 ${status.success
                 ? "border-emerald-400/25 bg-emerald-400/10 text-emerald-200"
                 : "border-rose-400/25 bg-rose-400/10 text-rose-100"
-            }`}
+              }`}
           >
             {status.success ? (
               <CheckCircle2 size={14} className="mt-0.5 shrink-0" />

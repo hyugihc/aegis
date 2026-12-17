@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { LogIn, Sparkles, Mail, Lock, Eye, EyeOff, UserPlus, Calculator, ArrowRight, Flame } from "lucide-react";
+import { LogIn, Sparkles, Mail, Lock, Eye, EyeOff, UserPlus, Calculator, ArrowRight } from "lucide-react";
 import { signInWithPopup, signInWithEmailAndPassword, createUserWithEmailAndPassword } from "firebase/auth";
 import { firebaseAuth, googleProvider } from "@/lib/firebase";
 import { AegisLogo } from "@/components/aegis/aegis-logo";
@@ -123,7 +123,15 @@ export function LoginScreen() {
         {/* Pitch / Hero Section */}
         <section className="max-w-3xl">
           <div className="flex flex-wrap items-center gap-3.5">
-            <AegisLogo variant="horizontal" themeMode={isLight ? "light" : "dark"} className="h-11 sm:h-12" />
+            <button
+              type="button"
+              onClick={() => setBurstNonce((prev) => prev + 1)}
+              className="cursor-pointer rounded-lg transition-transform hover:scale-[1.02] active:scale-[0.98] focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/50"
+              aria-label="Picu kobaran api Aegis"
+              title={`Klik logo untuk menyalakan api (${activePhase})`}
+            >
+              <AegisLogo variant="horizontal" themeMode={isLight ? "light" : "dark"} className="h-11 sm:h-12" />
+            </button>
             <Link
               href="/version"
               className="group inline-flex items-center gap-2 rounded-md border border-orange-500/25 bg-orange-500/10 px-3 py-1.5 text-xs font-medium text-orange-200 shadow-[0_0_15px_rgba(249,115,22,0.1)] backdrop-blur-md transition-all hover:border-orange-500/50 hover:bg-orange-500/20 hover:text-white"
@@ -134,15 +142,6 @@ export function LoginScreen() {
               <span className="text-[11px] text-orange-300/80 group-hover:text-orange-200">Roadmap & Changelog</span>
               <ArrowRight size={12} className="transition-transform group-hover:translate-x-0.5" />
             </Link>
-            <button
-              type="button"
-              onClick={() => setBurstNonce((prev) => prev + 1)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-amber-400/30 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-amber-200 backdrop-blur-md transition hover:border-amber-400/60 hover:bg-amber-500/25 cursor-pointer"
-              title={`Picu kobaran api Three.js (${activePhase})`}
-            >
-              <Flame size={12} className="text-orange-400" />
-              <span>Nyalakan Api</span>
-            </button>
           </div>
           <h1 className="mt-6 text-4xl font-semibold tracking-tight text-white sm:text-6xl">
             Portfolio clarity, guarded.

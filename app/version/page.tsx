@@ -217,18 +217,6 @@ export default function VersionPage() {
                   {selectedPhase} • {selectedFire.fireTitle}
                 </span>
               </span>
-              <button
-                type="button"
-                onClick={() => setBurstNonce((prev) => prev + 1)}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-bold backdrop-blur-md transition cursor-pointer ${
-                  isLight
-                    ? "border-orange-500/45 bg-orange-500/15 text-orange-900 hover:border-orange-500/75 hover:bg-orange-500/25"
-                    : "border-amber-400/40 bg-amber-500/20 text-amber-100 hover:border-amber-400/70 hover:bg-amber-500/30"
-                }`}
-              >
-                <Flame className="h-3.5 w-3.5 text-orange-400" />
-                <span>Nyalakan Api</span>
-              </button>
             </div>
           </div>
 
@@ -344,18 +332,6 @@ export default function VersionPage() {
                   {selectedFire.fireDescription}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setBurstNonce((prev) => prev + 1)}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-bold backdrop-blur-md transition cursor-pointer ${
-                  isLight
-                    ? "border-orange-500/45 bg-orange-500/20 text-orange-950 hover:bg-orange-500/30"
-                    : "border-amber-400/45 bg-amber-500/25 text-amber-100 hover:bg-amber-500/35"
-                }`}
-              >
-                <Flame className="h-3.5 w-3.5 text-orange-400" />
-                <span>Picu Ledakan Api</span>
-              </button>
             </div>
           </div>
         </section>

@@ -465,6 +465,11 @@ export async function fetchFiatFxRateToIdr(
   return null;
 }
 
+export async function getUsdIdrRate(alphaKey = "", coinGeckoApiKey = ""): Promise<number | null> {
+  const fx = await fetchFiatFxRateToIdr("USD", alphaKey, coinGeckoApiKey);
+  return fx?.price ?? null;
+}
+
 async function usdToIdrRate(apiKey: string, coinGeckoApiKey?: string) {
   const fx = await fetchFiatFxRateToIdr("USD", apiKey, coinGeckoApiKey);
   if (fx?.price) return fx.price;

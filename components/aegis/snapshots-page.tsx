@@ -1,7 +1,22 @@
 "use client";
 
 import { ChangeEvent, useEffect, useMemo, useState } from "react";
-import { Download, Eye, FileUp, Pencil, Plus, RefreshCw, Save, Trash2 } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Download,
+  Eye,
+  FileUp,
+  Pencil,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Card } from "@/components/ui/card";
 import { Breakdown } from "@/components/aegis/dashboard-page";
@@ -18,10 +33,11 @@ import {
   todayIso,
   type PriceUpdateDetail,
 } from "@/components/aegis/client-utils";
-import { 
+import {
   breakdown, 
   defaultSnapshotLine,
   exportPortfolioCsv, 
+  formatCurrency,
   getHoldingLabels,
   holdingFieldByMasterKey,
   latestSnapshot, 
@@ -62,7 +78,8 @@ function SnapshotEditor({
   onCancel: () => void;
   onSave: (snapshot: Snapshot) => void;
 }) {
-  const { formatSensitiveCurrency } = usePortfolioContext();
+  const { displayCurrency, formatSensitiveCurrency, privacyMode } = usePortfolioContext();
+  const formatIdrOnly = (value: number) => (privacyMode ? "****" : formatCurrency(value));
   const snapshotHoldingIds = new Set(
     snapshot?.lines
       .filter((line) => line.value !== 0 || line.amount !== 0 || line.price !== 0)
@@ -102,6 +119,121 @@ function SnapshotEditor({
     }),
   );
   const total = rows.reduce((sum, row) => sum + row.value, 0);
+
+  const [searchQuery, setSearchQuery] = useState("");
+  const [platformFilter, setPlatformFilter] = useState("all");
+  const [modeFilter, setModeFilter] = useState<
+    "all" | "calculated" | "manual" | "auto" | "nonzero" | "zero"
+  >("all");
+  const [sortKey, setSortKey] = useState<
+    "default" | "holding" | "useCalculated" | "amount" | "price" | "value"
+  >("default");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+
+  const platformOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const row of rows) {
+      const platform = row.holding.platform?.trim();
+      if (platform) set.add(platform);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [rows]);
+
+  const displayedRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = rows.filter((row) => {
+      if (platformFilter !== "all" && (row.holding.platform || "") !== platformFilter) {
+        return false;
+      }
+      if (modeFilter === "calculated" && !row.useCalculated) return false;
+      if (modeFilter === "manual" && row.useCalculated) return false;
+      if (modeFilter === "auto" && !row.holding.autoPortfolioAssetId) return false;
+      if (modeFilter === "nonzero" && row.value <= 0) return false;
+      if (modeFilter === "zero" && row.value !== 0) return false;
+      if (q) {
+        const haystack = [
+          row.holding.asset,
+          row.holding.assetSymbol,
+          row.holding.platform,
+          row.holding.label,
+          row.holding.accountCategory,
+          row.holding.riskFactor,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (sortKey === "default") return filtered;
+
+    const factor = sortDir === "asc" ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      let cmp = 0;
+      switch (sortKey) {
+        case "holding":
+          cmp = a.holding.asset.localeCompare(b.holding.asset);
+          if (cmp === 0) {
+            cmp = (a.holding.platform || "").localeCompare(b.holding.platform || "");
+          }
+          break;
+        case "useCalculated":
+          cmp = Number(a.useCalculated) - Number(b.useCalculated);
+          break;
+        case "amount":
+          cmp = a.amount - b.amount;
+          break;
+        case "price":
+          cmp = a.price - b.price;
+          break;
+        case "value":
+          cmp = a.value - b.value;
+          break;
+      }
+      if (cmp === 0) {
+        return a.holdingId.localeCompare(b.holdingId) * factor;
+      }
+      return cmp * factor;
+    });
+  }, [rows, searchQuery, platformFilter, modeFilter, sortKey, sortDir]);
+
+  const filteredSubtotal = useMemo(
+    () => displayedRows.reduce((sum, row) => sum + row.value, 0),
+    [displayedRows],
+  );
+  const isFiltered =
+    Boolean(searchQuery.trim()) || platformFilter !== "all" || modeFilter !== "all";
+  const hasActiveFilterOrSort = isFiltered || sortKey !== "default";
+
+  function handleSort(nextKey: "holding" | "useCalculated" | "amount" | "price" | "value") {
+    if (sortKey === nextKey) {
+      setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
+      return;
+    }
+    setSortKey(nextKey);
+    setSortDir(nextKey === "holding" ? "asc" : "desc");
+  }
+
+  function resetFilterAndSort() {
+    setSearchQuery("");
+    setPlatformFilter("all");
+    setModeFilter("all");
+    setSortKey("default");
+    setSortDir("asc");
+  }
+
+  function renderSortIcon(key: "holding" | "useCalculated" | "amount" | "price" | "value") {
+    if (sortKey !== key) {
+      return <ArrowUpDown size={13} className="shrink-0 opacity-45" />;
+    }
+    return sortDir === "asc" ? (
+      <ArrowUp size={13} className="shrink-0 text-amber-300" />
+    ) : (
+      <ArrowDown size={13} className="shrink-0 text-amber-300" />
+    );
+  }
 
   function isInputFocused(holdingId: string, field: SnapshotInputField) {
     return focusedInput === snapshotInputKey(holdingId, field);
@@ -227,17 +359,30 @@ function SnapshotEditor({
       <div className="border-b border-white/10 p-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-wider text-amber-300">
-              {snapshot ? "Edit snapshot" : "New snapshot"}
-            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-xs font-semibold uppercase tracking-wider text-amber-300">
+                {snapshot ? "Edit snapshot" : "New snapshot"}
+              </p>
+              <span className="rounded border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-200">
+                Input dalam IDR (Rupiah)
+              </span>
+            </div>
             <h2 className="mt-2 text-2xl font-semibold text-white">{date || "Snapshot"}</h2>
             <p className="mt-1 text-sm text-zinc-500">
-              Use Calculated mengaktifkan amount dan unit price. Jika tidak aktif, isi value manual.
+              Use Calculated mengaktifkan amount dan unit price (IDR). Jika tidak aktif, isi value manual dalam IDR.
             </p>
+            {displayCurrency === "USD" ? (
+              <p className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-amber-400/35 bg-amber-400/10 px-2.5 py-1.5 text-xs font-medium text-amber-200">
+                Mode tampilan saat ini <strong>USD ($)</strong>, tetapi semua input <strong>Unit price</strong> &amp; <strong>Value</strong> di bawah tetap menggunakan <strong>IDR (Rupiah)</strong>.
+              </p>
+            ) : null}
           </div>
           <div className="rounded-lg border border-amber-400/20 bg-amber-400/10 px-4 py-3 text-right shadow-[0_0_32px_-22px_rgba(245,158,11,0.95)]">
-            <p className="text-xs uppercase tracking-wider text-amber-200">Total</p>
-            <p className="mt-1 text-xl font-semibold text-white">{formatSensitiveCurrency(total)}</p>
+            <p className="text-xs uppercase tracking-wider text-amber-200">Total (IDR)</p>
+            <p className="mt-1 text-xl font-semibold text-white">{formatIdrOnly(total)}</p>
+            {displayCurrency === "USD" ? (
+              <p className="mt-0.5 text-xs text-amber-200/80">≈ {formatSensitiveCurrency(total)} (USD)</p>
+            ) : null}
           </div>
         </div>
 
@@ -275,21 +420,182 @@ function SnapshotEditor({
           {previous ? <span className="self-center text-xs text-zinc-500">Previous: {previous.date}</span> : null}
           {priceStatus ? <span className="self-center text-xs text-amber-200/80">{priceStatus}</span> : null}
         </div>
+
+        <div className="mt-4 flex flex-col gap-2.5 rounded-lg border border-white/10 bg-black/20 p-3 sm:flex-row sm:flex-wrap sm:items-center">
+          <div className="relative min-w-[200px] flex-1">
+            <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              placeholder="Cari asset, simbol, platform, label..."
+              aria-label="Filter holding snapshot"
+              className="w-full rounded-md border border-white/10 bg-zinc-950/80 py-1.5 pl-8 pr-8 text-xs text-zinc-100 outline-none focus:border-amber-400"
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                aria-label="Hapus pencarian"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X size={13} />
+              </button>
+            ) : null}
+          </div>
+
+          <select
+            value={platformFilter}
+            onChange={(event) => setPlatformFilter(event.target.value)}
+            aria-label="Filter platform"
+            className="rounded-md border border-white/10 bg-zinc-950/80 px-2.5 py-1.5 text-xs text-zinc-200 outline-none focus:border-amber-400"
+          >
+            <option value="all">Semua platform</option>
+            {platformOptions.map((platform) => (
+              <option key={platform} value={platform}>
+                {platform}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={modeFilter}
+            onChange={(event) =>
+              setModeFilter(
+                event.target.value as "all" | "calculated" | "manual" | "auto" | "nonzero" | "zero",
+              )
+            }
+            aria-label="Filter mode input"
+            className="rounded-md border border-white/10 bg-zinc-950/80 px-2.5 py-1.5 text-xs text-zinc-200 outline-none focus:border-amber-400"
+          >
+            <option value="all">Semua mode</option>
+            <option value="calculated">Use calculated</option>
+            <option value="manual">Manual value</option>
+            <option value="auto">Auto sync linked</option>
+            <option value="nonzero">Value &gt; 0</option>
+            <option value="zero">Value = 0</option>
+          </select>
+
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-400 sm:ml-auto">
+            <span>
+              Menampilkan <strong className="text-zinc-200">{displayedRows.length}</strong> / {rows.length}
+            </span>
+            {isFiltered ? (
+              <span className="rounded border border-amber-400/25 bg-amber-400/10 px-2 py-0.5 text-amber-200">
+                Subtotal: {formatSensitiveCurrency(filteredSubtotal)}
+              </span>
+            ) : null}
+            {hasActiveFilterOrSort ? (
+              <button
+                type="button"
+                onClick={resetFilterAndSort}
+                className="inline-flex items-center gap-1 rounded border border-white/10 bg-white/5 px-2 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-amber-400/40 hover:text-white cursor-pointer"
+              >
+                <RotateCcw size={11} />
+                Reset
+              </button>
+            ) : null}
+          </div>
+        </div>
       </div>
 
       <div className="overflow-x-auto">
         <table className="min-w-[980px] w-full text-left text-sm">
           <thead className="border-b border-white/10 bg-white/[0.02] text-xs uppercase tracking-wider text-zinc-500">
             <tr>
-              <th className="px-5 py-3 font-medium">Holding</th>
-              <th className="px-3 py-3 text-center font-medium">Use calculated</th>
-              <th className="px-3 py-3 text-right font-medium">Amount</th>
-              <th className="px-3 py-3 text-right font-medium">Unit price</th>
-              <th className="px-5 py-3 text-right font-medium">Value</th>
+              <th
+                className="px-5 py-3 font-medium"
+                aria-sort={sortKey === "holding" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+              >
+                <button
+                  type="button"
+                  onClick={() => handleSort("holding")}
+                  className={`inline-flex items-center gap-1.5 uppercase tracking-wider transition hover:text-white cursor-pointer ${
+                    sortKey === "holding" ? "text-amber-300" : ""
+                  }`}
+                >
+                  <span>Holding</span>
+                  {renderSortIcon("holding")}
+                </button>
+              </th>
+              <th
+                className="px-3 py-3 text-center font-medium"
+                aria-sort={sortKey === "useCalculated" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+              >
+                <button
+                  type="button"
+                  onClick={() => handleSort("useCalculated")}
+                  className={`inline-flex items-center justify-center gap-1.5 uppercase tracking-wider transition hover:text-white cursor-pointer ${
+                    sortKey === "useCalculated" ? "text-amber-300" : ""
+                  }`}
+                >
+                  <span>Use calculated</span>
+                  {renderSortIcon("useCalculated")}
+                </button>
+              </th>
+              <th
+                className="px-3 py-3 text-right font-medium"
+                aria-sort={sortKey === "amount" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+              >
+                <button
+                  type="button"
+                  onClick={() => handleSort("amount")}
+                  className={`inline-flex w-full items-center justify-end gap-1.5 uppercase tracking-wider transition hover:text-white cursor-pointer ${
+                    sortKey === "amount" ? "text-amber-300" : ""
+                  }`}
+                >
+                  <span>Amount</span>
+                  {renderSortIcon("amount")}
+                </button>
+              </th>
+              <th
+                className="px-3 py-3 text-right font-medium"
+                aria-sort={sortKey === "price" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+              >
+                <button
+                  type="button"
+                  onClick={() => handleSort("price")}
+                  className={`inline-flex w-full items-center justify-end gap-1.5 uppercase tracking-wider transition hover:text-white cursor-pointer ${
+                    sortKey === "price" ? "text-amber-300" : ""
+                  }`}
+                >
+                  <span>Unit price (IDR)</span>
+                  {renderSortIcon("price")}
+                </button>
+              </th>
+              <th
+                className="px-5 py-3 text-right font-medium"
+                aria-sort={sortKey === "value" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+              >
+                <button
+                  type="button"
+                  onClick={() => handleSort("value")}
+                  className={`inline-flex w-full items-center justify-end gap-1.5 uppercase tracking-wider transition hover:text-white cursor-pointer ${
+                    sortKey === "value" ? "text-amber-300" : ""
+                  }`}
+                >
+                  <span>Value (IDR)</span>
+                  {renderSortIcon("value")}
+                </button>
+              </th>
             </tr>
           </thead>
           <tbody className="divide-y divide-white/5">
-            {rows.map((row) => {
+            {displayedRows.length === 0 ? (
+              <tr>
+                <td colSpan={5} className="px-5 py-10 text-center text-sm text-zinc-400">
+                  Tidak ada holding yang cocok dengan filter saat ini.{" "}
+                  <button
+                    type="button"
+                    onClick={resetFilterAndSort}
+                    className="ml-1 font-semibold text-amber-300 underline underline-offset-4 hover:text-amber-200 cursor-pointer"
+                  >
+                    Reset filter
+                  </button>
+                </td>
+              </tr>
+            ) : (
+              displayedRows.map((row) => {
               const previousLine = previousLines.get(row.holdingId);
               const priceDetail = priceDetails.get(row.holdingId);
 
@@ -398,19 +704,20 @@ function SnapshotEditor({
                     placeholder="0"
                   />
                   {row.useCalculated ? (
-                    <p className="mt-1 text-right text-[11px] text-zinc-500">= {formatSensitiveCurrency(row.amount * row.price)}</p>
+                    <p className="mt-1 text-right text-[11px] text-zinc-500">= {formatIdrOnly(row.amount * row.price)}</p>
                   ) : (
-                    <p className="mt-1 text-right text-[11px] text-zinc-500">Manual value</p>
+                    <p className="mt-1 text-right text-[11px] text-zinc-500">Manual value (IDR)</p>
                   )}
                   {previousLine ? (
                     <p className="mt-1 text-right text-[11px] text-zinc-500">
-                      Previous: {formatSensitiveCurrency(previousLine.value)}
+                      Previous: {formatIdrOnly(previousLine.value)}
                     </p>
                   ) : null}
                 </td>
               </tr>
               );
-            })}
+            })
+            )}
           </tbody>
         </table>
       </div>
@@ -543,6 +850,7 @@ function SnapshotDetail({
       </Card>
 
       <div className="grid gap-4 lg:grid-cols-3">
+        <Breakdown title="By asset" data={breakdown(rows, "asset")} />
         <Breakdown title="By platform" data={breakdown(rows, "platform")} />
         {getHoldingLabels(data.settings).map((l) => {
           const field = holdingFieldByMasterKey[l.id] || l.id;

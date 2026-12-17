@@ -23,6 +23,7 @@ import {
   VersionFireCanvas,
   type FirePhaseKey,
 } from "@/components/aegis/version-fire-canvas";
+import { AegisLogo } from "@/components/aegis/aegis-logo";
 import { usePortfolioContext } from "@/context/portfolio-context";
 
 const FIRE_ARCHETYPES: Record<
@@ -60,6 +61,14 @@ const FIRE_ARCHETYPES: Record<
   },
 };
 
+type FireStageMode = "hero" | "theater" | "ambient";
+
+const FIRE_STAGE_OPTIONS: Array<{ id: FireStageMode; label: string; hint: string }> = [
+  { id: "hero", label: "Hero", hint: "Api di dalam kartu hero utama" },
+  { id: "theater", label: "Theater", hint: "Panggung widescreen khusus di atas fase" },
+  { id: "ambient", label: "Ambient", hint: "Latar penuh di belakang seluruh halaman" },
+];
+
 export default function VersionPage() {
   const { user, theme } = usePortfolioContext();
   const initialPhase = (
@@ -67,6 +76,7 @@ export default function VersionPage() {
   ) as FirePhaseKey;
   const [selectedPhase, setSelectedPhase] = useState<FirePhaseKey>(initialPhase);
   const [burstNonce, setBurstNonce] = useState(0);
+  const [fireStageMode, setFireStageMode] = useState<FireStageMode>("hero");
 
   const currentRelease = appChangelog[0];
   const currentTheme = codeNameThemes[appRelease.codeName] || codeNameThemes.Ember;
@@ -97,31 +107,59 @@ export default function VersionPage() {
   };
 
   return (
-    <div className="space-y-8">
-      {/* Interactive Three.js Fire Hero Banner */}
-      <section
-        className={`relative overflow-hidden rounded-2xl border ${selectedTheme.border} ${
-          isLight
-            ? "bg-[#fff8ed] shadow-[0_24px_60px_-36px_rgba(180,83,9,0.35)]"
-            : "bg-[#080605] shadow-[0_28px_80px_-32px_rgba(249,115,22,0.45)]"
-        }`}
-      >
-        <VersionFireCanvas
-          phaseKey={selectedPhase}
-          theme={theme}
-          burstNonce={burstNonce}
-          className="absolute inset-0 h-full w-full"
-        />
+    <div className="relative">
+      {/* Mode: Ambient — Full-viewport backdrop behind the entire Version page */}
+      {fireStageMode === "ambient" ? (
+        <>
+          <VersionFireCanvas
+            phaseKey={selectedPhase}
+            theme={theme}
+            burstNonce={burstNonce}
+            layout="full"
+            className="pointer-events-none fixed inset-0 z-0 h-full w-full"
+          />
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none fixed inset-0 z-0 ${
+              isLight ? "bg-[#fffaf2]/65" : "bg-black/48"
+            }`}
+          />
+        </>
+      ) : null}
 
-        {/* Readability Veil adapted to Light / Dark */}
-        <div
-          aria-hidden="true"
-          className={`pointer-events-none absolute inset-0 ${
+      <div className="relative z-10 space-y-8">
+        {/* Hero Banner (with embedded fire when fireStageMode === "hero") */}
+        <section
+          className={`relative overflow-hidden rounded-2xl border backdrop-blur-[2px] ${selectedTheme.border} ${
             isLight
-              ? "bg-gradient-to-r from-[#fffaf2]/82 via-[#fffaf2]/62 to-[#fffaf2]/78"
-              : "bg-gradient-to-r from-black/70 via-black/45 to-black/65"
+              ? "bg-[#fff8ed]/72 shadow-[0_24px_60px_-36px_rgba(180,83,9,0.35)]"
+              : "bg-black/38 shadow-[0_28px_80px_-32px_rgba(249,115,22,0.45)]"
           }`}
-        />
+        >
+          {fireStageMode === "hero" ? (
+            <VersionFireCanvas
+              phaseKey={selectedPhase}
+              theme={theme}
+              burstNonce={burstNonce}
+              layout="full"
+              particleCount={200}
+              className="pointer-events-none absolute inset-0 z-0 h-full w-full"
+            />
+          ) : null}
+
+          {/* Readability Veil adapted to Light / Dark */}
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-0 z-0 ${
+              fireStageMode === "hero"
+                ? isLight
+                  ? "bg-gradient-to-r from-[#fffaf2]/82 via-[#fffaf2]/58 to-[#fffaf2]/78"
+                  : "bg-gradient-to-r from-black/68 via-black/40 to-black/62"
+                : isLight
+                  ? "bg-gradient-to-r from-[#fffaf2]/88 via-[#fffaf2]/70 to-[#fffaf2]/88"
+                  : "bg-gradient-to-r from-black/55 via-black/35 to-black/55"
+            }`}
+          />
 
         <div className="relative z-10 p-5 sm:p-7 lg:p-8">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -138,6 +176,39 @@ export default function VersionPage() {
             </Link>
 
             <div className="flex flex-wrap items-center gap-2">
+              <div
+                role="group"
+                aria-label="Pilih posisi panggung api"
+                className={`inline-flex items-center rounded-full border p-0.5 text-[11px] font-semibold backdrop-blur-md ${
+                  isLight
+                    ? "border-amber-900/20 bg-white/80 text-stone-700"
+                    : "border-white/15 bg-black/40 text-zinc-300"
+                }`}
+              >
+                {FIRE_STAGE_OPTIONS.map((option) => {
+                  const active = fireStageMode === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      onClick={() => setFireStageMode(option.id)}
+                      title={option.hint}
+                      aria-pressed={active}
+                      className={`rounded-full px-2.5 py-0.5 transition cursor-pointer ${
+                        active
+                          ? isLight
+                            ? "bg-amber-500 text-white shadow-sm"
+                            : "bg-amber-400/25 text-amber-100 border border-amber-400/40"
+                          : isLight
+                            ? "text-stone-600 hover:text-stone-900"
+                            : "text-zinc-400 hover:text-white"
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
               <span
                 className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold backdrop-blur-md ${selectedTheme.bgBadge} ${selectedTheme.textBadge}`}
               >
@@ -163,8 +234,9 @@ export default function VersionPage() {
 
           <div className="mt-6 flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
             <div className="max-w-2xl">
+              <AegisLogo variant="horizontal" className="mb-3 h-10 sm:h-12" />
               <h1 className="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
-                Aegis Version &amp; Roadmap
+                Version &amp; Roadmap
               </h1>
               <p className="mt-2 text-sm leading-6 text-zinc-300">
                 Pusat evolusi sistem, pembaruan fitur, dan arah masa depan arsitektur portofolio Aegis.
@@ -218,6 +290,76 @@ export default function VersionPage() {
           </div>
         </div>
       </section>
+
+      {/* Mode: Theater — Dedicated widescreen elemental showcase stage */}
+      {fireStageMode === "theater" ? (
+        <section
+          aria-label="Panggung Visual Api Fase"
+          className={`relative h-56 overflow-hidden rounded-2xl border sm:h-72 ${selectedTheme.border} ${selectedTheme.glow}`}
+        >
+          <VersionFireCanvas
+            phaseKey={selectedPhase}
+            theme={theme}
+            burstNonce={burstNonce}
+            layout="full"
+            particleCount={240}
+            className="pointer-events-none absolute inset-0 z-0 h-full w-full"
+          />
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-0 z-0 ${
+              isLight
+                ? "bg-gradient-to-t from-[#fffaf2]/80 via-transparent to-[#fffaf2]/35"
+                : "bg-gradient-to-t from-black/75 via-transparent to-black/30"
+            }`}
+          />
+          <div className="relative z-10 flex h-full flex-col justify-between p-5 sm:p-6">
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold backdrop-blur-md ${selectedTheme.bgBadge} ${selectedTheme.textBadge}`}
+              >
+                {getCodeIcon(selectedPhase, "h-3.5 w-3.5")}
+                <span>{selectedTheme.version} • {selectedPhase}</span>
+              </span>
+              <span
+                className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider backdrop-blur-md ${
+                  isLight
+                    ? "border-amber-900/15 bg-white/75 text-stone-700"
+                    : "border-white/15 bg-black/45 text-zinc-200"
+                }`}
+              >
+                {selectedTheme.statusLabel}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <p className={`text-xs font-semibold uppercase tracking-wider ${selectedTheme.textSub}`}>
+                  Elemental Stage
+                </p>
+                <h2 className="text-xl font-bold text-white sm:text-2xl">
+                  {selectedFire.fireTitle}
+                </h2>
+                <p className="mt-1 max-w-xl text-xs text-zinc-300">
+                  {selectedFire.fireDescription}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBurstNonce((prev) => prev + 1)}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-bold backdrop-blur-md transition cursor-pointer ${
+                  isLight
+                    ? "border-orange-500/45 bg-orange-500/20 text-orange-950 hover:bg-orange-500/30"
+                    : "border-amber-400/45 bg-amber-500/25 text-amber-100 hover:bg-amber-500/35"
+                }`}
+              >
+                <Flame className="h-3.5 w-3.5 text-orange-400" />
+                <span>Picu Ledakan Api</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      ) : null}
 
       {/* Interactive 5-Phase Codename Architecture Grid */}
       <div className="space-y-2.5">
@@ -485,6 +627,7 @@ export default function VersionPage() {
             })}
           </div>
         </Card>
+      </div>
       </div>
     </div>
   );

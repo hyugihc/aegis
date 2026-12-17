@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useRef, useState, type SetStateAction } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState, type SetStateAction } from "react";
 import type { User } from "firebase/auth";
 import { usePortfolio } from "@/lib/use-portfolio";
 import { useAuthUser } from "@/lib/use-auth-user";
@@ -9,8 +9,18 @@ import {
   refreshOfficialQuotaForGuard,
 } from "@/lib/firebase-quota-guard";
 import { FirebaseQuotaGuardModal } from "@/components/aegis/firebase-quota-guard-modal";
-import { buildSnapshotFromHoldings, formatCurrency, formatNumber, type PortfolioData, type Snapshot } from "@/lib/portfolio";
+import {
+  DEFAULT_USD_IDR_RATE,
+  buildSnapshotFromHoldings,
+  formatCompactCurrency,
+  formatCurrency,
+  formatNumber,
+  type DisplayCurrency,
+  type PortfolioData,
+  type Snapshot,
+} from "@/lib/portfolio";
 import { fetchHistoricalPrices } from "@/components/aegis/client-utils";
+import { isUnlockedTheme, UNLOCKED_THEMES, type AppTheme } from "@/lib/themes";
 
 type PortfolioContextType = {
   data: PortfolioData;
@@ -25,9 +35,16 @@ type PortfolioContextType = {
   togglePrivacyMode: () => void;
   maskSensitiveText: (value?: string | number | null) => string;
   formatSensitiveCurrency: (value: number) => string;
+  formatDisplayCurrency: (value: number) => string;
+  formatSensitiveCompactCurrency: (value: number) => string;
   formatSensitiveNumber: (value: number) => string;
-  theme: "dark" | "light";
-  setTheme: (next: "dark" | "light") => void;
+  displayCurrency: DisplayCurrency;
+  setDisplayCurrency: (next: DisplayCurrency) => void;
+  toggleDisplayCurrency: () => void;
+  usdIdrRate: number;
+  setUsdIdrRate: (rate: number) => void;
+  theme: AppTheme;
+  setTheme: (next: AppTheme) => void;
   toggleTheme: () => void;
 };
 
@@ -38,6 +55,9 @@ type WeeklySnapshotPrompt = {
 
 const PRIVACY_STORAGE_KEY = "aegis:privacy-mode";
 const THEME_STORAGE_KEY = "aegis:theme";
+const CURRENCY_STORAGE_KEY = "aegis:display-currency";
+const USD_IDR_RATE_STORAGE_KEY = "aegis:usd-idr-rate";
+const USD_IDR_RATE_TTL_MS = 30 * 60_000;
 const MASKED_VALUE = "****";
 
 const PortfolioContext = createContext<PortfolioContextType | undefined>(undefined);
@@ -47,11 +67,14 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   const portfolioKey = user?.email || user?.uid || "anonymous";
   const [data, setData, syncStatus, { hasUnsyncedLocalChanges, retrySyncNow }] = usePortfolio(portfolioKey, user);
   const [privacyMode, setPrivacyModeState] = useState(false);
-  const [theme, setThemeState] = useState<"dark" | "light">(() => {
+  const [displayCurrency, setDisplayCurrencyState] = useState<DisplayCurrency>("IDR");
+  const [usdIdrRate, setUsdIdrRateState] = useState<number>(DEFAULT_USD_IDR_RATE);
+  const usdIdrFetchedAtRef = useRef<number>(0);
+  const [theme, setThemeState] = useState<AppTheme>(() => {
     if (typeof window !== "undefined") {
       try {
         const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
-        if (stored === "light" || stored === "dark") return stored;
+        if (isUnlockedTheme(stored)) return stored;
       } catch {
         // Ignore storage error
       }
@@ -70,8 +93,24 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
       try {
         setPrivacyModeState(window.localStorage.getItem(PRIVACY_STORAGE_KEY) === "true");
         const storedTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
-        if (storedTheme === "light" || storedTheme === "dark") {
+        if (isUnlockedTheme(storedTheme)) {
           setThemeState(storedTheme);
+        }
+        const storedCurrency = window.localStorage.getItem(CURRENCY_STORAGE_KEY);
+        if (storedCurrency === "USD" || storedCurrency === "IDR") {
+          setDisplayCurrencyState(storedCurrency);
+        }
+        const storedRateRaw = window.localStorage.getItem(USD_IDR_RATE_STORAGE_KEY);
+        if (storedRateRaw) {
+          const parsed = JSON.parse(storedRateRaw) as { rate?: unknown; updatedAt?: unknown };
+          const rate = Number(parsed?.rate);
+          const updatedAt = Number(parsed?.updatedAt);
+          if (Number.isFinite(rate) && rate > 0) {
+            setUsdIdrRateState(rate);
+            if (Number.isFinite(updatedAt)) {
+              usdIdrFetchedAtRef.current = updatedAt;
+            }
+          }
         }
       } catch {
         setPrivacyModeState(false);
@@ -81,8 +120,45 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     return () => window.clearTimeout(timer);
   }, []);
 
+  const setUsdIdrRate = useCallback((rate: number) => {
+    if (!Number.isFinite(rate) || rate <= 0) return;
+    const now = Date.now();
+    usdIdrFetchedAtRef.current = now;
+    setUsdIdrRateState(rate);
+    try {
+      window.localStorage.setItem(USD_IDR_RATE_STORAGE_KEY, JSON.stringify({ rate, updatedAt: now }));
+    } catch {
+      // Ignore storage error
+    }
+  }, []);
+
   useEffect(() => {
-    if (data.settings.theme !== "light" && data.settings.theme !== "dark") return;
+    if (displayCurrency !== "USD") return;
+    const isFresh =
+      usdIdrFetchedAtRef.current > 0 && Date.now() - usdIdrFetchedAtRef.current < USD_IDR_RATE_TTL_MS;
+    if (isFresh) return;
+
+    let cancelled = false;
+    fetch("/api/prices/live")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload: { usdIdrRate?: number } | null) => {
+        if (cancelled) return;
+        const rate = Number(payload?.usdIdrRate);
+        if (Number.isFinite(rate) && rate > 0) {
+          setUsdIdrRate(rate);
+        }
+      })
+      .catch(() => {
+        // Fallback to cached/default USD/IDR rate
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [displayCurrency, setUsdIdrRate]);
+
+  useEffect(() => {
+    if (!isUnlockedTheme(data.settings.theme)) return;
     const nextTheme = data.settings.theme;
     const timer = window.setTimeout(() => {
       setThemeState(nextTheme);
@@ -93,11 +169,13 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (typeof document === "undefined") return;
     const root = document.documentElement;
-    root.classList.remove("dark", "light");
-    root.classList.add(theme);
+    const toneClass = theme === "light" ? "light" : "dark";
+    const themeClass = `theme-${theme}`;
+    root.classList.remove("dark", "light", "theme-dark", "theme-light", "theme-ember", "theme-dawn");
+    root.classList.add(toneClass, themeClass);
     root.setAttribute("data-theme", theme);
-    document.body.classList.remove("dark", "light");
-    document.body.classList.add(theme);
+    document.body.classList.remove("dark", "light", "theme-dark", "theme-light", "theme-ember", "theme-dawn");
+    document.body.classList.add(toneClass, themeClass);
     try {
       window.localStorage.setItem(THEME_STORAGE_KEY, theme);
     } catch {
@@ -105,7 +183,8 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     }
   }, [theme]);
 
-  function setTheme(next: "dark" | "light") {
+  function setTheme(next: AppTheme) {
+    if (!isUnlockedTheme(next)) return;
     setThemeState(next);
     try {
       window.localStorage.setItem(THEME_STORAGE_KEY, next);
@@ -125,7 +204,9 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   }
 
   function toggleTheme() {
-    setTheme(theme === "dark" ? "light" : "dark");
+    const idx = UNLOCKED_THEMES.indexOf(theme);
+    const nextTheme = UNLOCKED_THEMES[(idx + 1) % UNLOCKED_THEMES.length] ?? "dark";
+    setTheme(nextTheme);
   }
 
   function setPrivacyMode(next: boolean) {
@@ -141,14 +222,38 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     setPrivacyMode(!privacyMode);
   }
 
+  function setDisplayCurrency(next: DisplayCurrency) {
+    setDisplayCurrencyState(next);
+    try {
+      window.localStorage.setItem(CURRENCY_STORAGE_KEY, next);
+    } catch {
+      // Display currency still works for current session
+    }
+  }
+
+  function toggleDisplayCurrency() {
+    setDisplayCurrency(displayCurrency === "IDR" ? "USD" : "IDR");
+  }
+
   function maskSensitiveText(value?: string | number | null) {
     if (privacyMode) return MASKED_VALUE;
     return value === undefined || value === null ? "" : String(value);
   }
 
-  function formatSensitiveCurrency(value: number) {
-    return privacyMode ? MASKED_VALUE : formatCurrency(value);
-  }
+  const formatDisplayCurrency = useCallback(
+    (value: number) => formatCurrency(value, displayCurrency, usdIdrRate),
+    [displayCurrency, usdIdrRate],
+  );
+
+  const formatSensitiveCurrency = useCallback(
+    (value: number) => (privacyMode ? MASKED_VALUE : formatCurrency(value, displayCurrency, usdIdrRate)),
+    [displayCurrency, privacyMode, usdIdrRate],
+  );
+
+  const formatSensitiveCompactCurrency = useCallback(
+    (value: number) => (privacyMode ? MASKED_VALUE : formatCompactCurrency(value, displayCurrency, usdIdrRate)),
+    [displayCurrency, privacyMode, usdIdrRate],
+  );
 
   function formatSensitiveNumber(value: number) {
     return privacyMode ? MASKED_VALUE : formatNumber(value);
@@ -261,7 +366,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <PortfolioContext.Provider value={{ data, setData, syncStatus, hasUnsyncedLocalChanges, retrySyncNow, user, loading, privacyMode, setPrivacyMode, togglePrivacyMode, maskSensitiveText, formatSensitiveCurrency, formatSensitiveNumber, theme, setTheme, toggleTheme }}>
+    <PortfolioContext.Provider value={{ data, setData, syncStatus, hasUnsyncedLocalChanges, retrySyncNow, user, loading, privacyMode, setPrivacyMode, togglePrivacyMode, maskSensitiveText, formatSensitiveCurrency, formatDisplayCurrency, formatSensitiveCompactCurrency, formatSensitiveNumber, displayCurrency, setDisplayCurrency, toggleDisplayCurrency, usdIdrRate, setUsdIdrRate, theme, setTheme, toggleTheme }}>
       {children}
       <FirebaseQuotaGuardModal />
       {weeklySnapshotPrompt ? (

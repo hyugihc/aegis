@@ -58,7 +58,16 @@ type ClientPriceCache = {
 };
 
 export function DashboardPage({ data, onCreateSnapshot }: { data: PortfolioData; onCreateSnapshot: () => void }) {
-  const { privacyMode, formatSensitiveCurrency, formatSensitiveNumber, theme } = usePortfolioContext();
+  const {
+    privacyMode,
+    formatSensitiveCurrency,
+    formatSensitiveCompactCurrency,
+    formatSensitiveNumber,
+    displayCurrency,
+    usdIdrRate: contextUsdIdrRate,
+    setUsdIdrRate,
+    theme,
+  } = usePortfolioContext();
   const [snapshotId, setSnapshotId] = useState("");
   const [livePrices, setLivePrices] = useState<LivePricePayload>(() => {
     if (typeof window !== "undefined") {
@@ -257,13 +266,11 @@ export function DashboardPage({ data, onCreateSnapshot }: { data: PortfolioData;
     return statDelta(current, yesterday);
   }, [chartData]);
 
-  const formatSensitiveCompactCurrency = (value: number) => {
-    if (privacyMode) return formatSensitiveCurrency(value);
-    if (value >= 1_000_000_000_000) return `Rp ${(value / 1_000_000_000_000).toFixed(2).replace(".", ",")} T`;
-    if (value >= 1_000_000_000) return `Rp ${(value / 1_000_000_000).toFixed(2).replace(".", ",")} M`;
-    if (value >= 1_000_000) return `Rp ${(value / 1_000_000).toFixed(2).replace(".", ",")} Jt`;
-    return formatSensitiveCurrency(value);
-  };
+  useEffect(() => {
+    if (livePrices.usdIdrRate && livePrices.usdIdrRate > 0) {
+      setUsdIdrRate(livePrices.usdIdrRate);
+    }
+  }, [livePrices.usdIdrRate, setUsdIdrRate]);
 
   const formatUsdPrice = (value: number) =>
     `$${new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)}`;
@@ -530,13 +537,24 @@ export function DashboardPage({ data, onCreateSnapshot }: { data: PortfolioData;
                   const cachedTime = livePrices.cachedAt?.[symbol]
                     ? new Date(livePrices.cachedAt[symbol]).toLocaleTimeString("id-ID")
                     : "";
-                  const priceUsd = livePrices.usdIdrRate && livePrices.usdIdrRate > 0 ? price / livePrices.usdIdrRate : null;
+                  const effectiveRate =
+                    livePrices.usdIdrRate && livePrices.usdIdrRate > 0 ? livePrices.usdIdrRate : contextUsdIdrRate;
+                  const priceUsd = effectiveRate > 0 ? price / effectiveRate : null;
                   return (
                     <div key={symbol} className="flex items-center justify-between rounded bg-zinc-950/40 p-2 border border-white/5">
                       <span className="font-semibold text-zinc-200">{symbol}</span>
                       <div className="text-right">
-                        <span className="text-amber-100 block">{formatCurrency(price)}</span>
-                        <span className="block text-[11px] text-zinc-300">{priceUsd !== null ? formatUsdPrice(priceUsd) : "-"}</span>
+                        {displayCurrency === "USD" ? (
+                          <>
+                            <span className="text-amber-100 block">{priceUsd !== null ? formatUsdPrice(priceUsd) : "-"}</span>
+                            <span className="block text-[11px] text-zinc-300">{formatCurrency(price, "IDR")}</span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="text-amber-100 block">{formatCurrency(price, "IDR")}</span>
+                            <span className="block text-[11px] text-zinc-300">{priceUsd !== null ? formatUsdPrice(priceUsd) : "-"}</span>
+                          </>
+                        )}
                         <span className="text-[10px] text-zinc-500">
                           {displaySource(source)} {ticker ? `(${ticker})` : ""} {cachedTime ? `· ${cachedTime}` : ""}
                         </span>
@@ -565,7 +583,8 @@ export function DashboardPage({ data, onCreateSnapshot }: { data: PortfolioData;
           const top4Rows = top4Symbols
             .map((symbol) => latestRows.find((row) => (row.holding.assetSymbol || row.holding.asset).trim().toUpperCase() === symbol))
             .filter((row): row is (typeof latestRows)[number] => Boolean(row));
-          const usdIdrRate = livePrices.usdIdrRate;
+          const usdIdrRate =
+            livePrices.usdIdrRate && livePrices.usdIdrRate > 0 ? livePrices.usdIdrRate : contextUsdIdrRate;
 
           return top4Rows.map((row) => {
             const holding = holdingWithPriceConfig(data, row.holding);
@@ -582,14 +601,25 @@ export function DashboardPage({ data, onCreateSnapshot }: { data: PortfolioData;
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <p className="text-xs uppercase tracking-wider text-zinc-500">{symbol}</p>
-                    <p className="mt-2 text-xl font-semibold tabular-nums text-white">
-                      {Number.isFinite(priceIdr) ? formatCurrency(Number(priceIdr)) : "-"}
-                    </p>
-                    <p className="mt-1 text-sm tabular-nums text-zinc-400">
-                      {priceUsd !== null
-                        ? formatUsdPrice(priceUsd)
-                        : "-"}
-                    </p>
+                    {displayCurrency === "USD" ? (
+                      <>
+                        <p className="mt-2 text-xl font-semibold tabular-nums text-white">
+                          {priceUsd !== null ? formatUsdPrice(priceUsd) : "-"}
+                        </p>
+                        <p className="mt-1 text-sm tabular-nums text-zinc-400">
+                          {Number.isFinite(priceIdr) ? formatCurrency(Number(priceIdr), "IDR") : "-"}
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="mt-2 text-xl font-semibold tabular-nums text-white">
+                          {Number.isFinite(priceIdr) ? formatCurrency(Number(priceIdr), "IDR") : "-"}
+                        </p>
+                        <p className="mt-1 text-sm tabular-nums text-zinc-400">
+                          {priceUsd !== null ? formatUsdPrice(priceUsd) : "-"}
+                        </p>
+                      </>
+                    )}
                   </div>
                   <span className="rounded-md border border-amber-300/20 bg-amber-300/[0.08] px-2 py-1 text-[11px] text-amber-100">
                     {displaySource(source)}
@@ -608,6 +638,7 @@ export function DashboardPage({ data, onCreateSnapshot }: { data: PortfolioData;
       <HistoryChart data={data} />
 
       <div className="grid gap-4 lg:grid-cols-3">
+        <Breakdown title="By asset" data={breakdown(rows, "asset")} />
         <Breakdown title="By platform" data={breakdown(rows, "platform")} />
         {getHoldingLabels(data.settings).map((l) => {
           const field = holdingFieldByMasterKey[l.id] || l.id;
@@ -661,9 +692,24 @@ export function Breakdown({ title, data }: { title: string; data: Array<{ name: 
   const mounted = useMounted();
   const { privacyMode, formatSensitiveCurrency } = usePortfolioContext();
   const [displayMode, setDisplayMode] = useState<"value" | "percent">("value");
-  const visibleData = data.slice(0, 8);
-  const legendData = data.slice(0, 5);
-  const totalValue = visibleData.reduce((sum, item) => sum + item.value, 0);
+  const positiveData = data.filter((item) => item.value > 0);
+  const totalValue = positiveData.reduce((sum, item) => sum + item.value, 0);
+  const visibleData =
+    positiveData.length > 8
+      ? [
+          ...positiveData.slice(0, 7),
+          {
+            name: "Lainnya",
+            value: positiveData.slice(7).reduce((sum, item) => sum + item.value, 0),
+          },
+        ]
+      : positiveData;
+  const legendData =
+    visibleData.length <= 6
+      ? visibleData
+      : visibleData.length > 7
+        ? [...visibleData.slice(0, 5), visibleData[visibleData.length - 1]]
+        : visibleData.slice(0, 6);
   const formatPercent = (value: number) => {
     if (totalValue <= 0) return "0.00%";
     return `${((value / totalValue) * 100).toFixed(2)}%`;

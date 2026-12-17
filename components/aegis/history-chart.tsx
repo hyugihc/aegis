@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AreaSeries, ColorType, createChart, LineSeries, type ISeriesApi, type MouseEventParams, type Time } from "lightweight-charts";
 import { Card } from "@/components/ui/card";
 import { colors } from "@/components/aegis/constants";
-import { formatCurrency, getHoldingLabels, holdingFieldByMasterKey, lineRows, portfolioCashflowPoints, type PortfolioCashflowPoint, type PortfolioData } from "@/lib/portfolio";
+import { getHoldingLabels, holdingFieldByMasterKey, lineRows, portfolioCashflowPoints, type PortfolioCashflowPoint, type PortfolioData } from "@/lib/portfolio";
 import { useMounted } from "@/lib/use-mounted";
 import { usePortfolioContext } from "@/context/portfolio-context";
 
@@ -111,7 +111,7 @@ function reconcileLegend(names: string[], current: LegendPreference[]) {
 
 export function HistoryChart({ data }: { data: PortfolioData }) {
   const mounted = useMounted();
-  const { privacyMode, formatSensitiveCurrency, theme } = usePortfolioContext();
+  const { privacyMode, formatSensitiveCurrency, formatDisplayCurrency, theme } = usePortfolioContext();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [groupKey, setGroupKey] = useState<string>("accountCategory");
 
@@ -239,7 +239,7 @@ export function HistoryChart({ data }: { data: PortfolioData }) {
         vertLine: { color: isLight ? "rgba(217, 119, 6, 0.55)" : "rgba(245,158,11,0.45)" },
       },
       localization: {
-        priceFormatter: (price: number) => (privacyMode ? "****" : formatCurrency(price * scaleFactor)),
+        priceFormatter: (price: number) => (privacyMode ? "****" : formatDisplayCurrency(price * scaleFactor)),
       },
     });
 
@@ -316,7 +316,7 @@ export function HistoryChart({ data }: { data: PortfolioData }) {
       chart.unsubscribeCrosshairMove(onCrosshairMove);
       chart.remove();
     };
-  }, [cashflowOverlayColor, cashflowOverlayVisible, cashflowPointByTime, formatSensitiveCurrency, groupKey, legend, mounted, overlayCashflowPoints, points, preferencesLoadedGroup, privacyMode, theme]);
+  }, [cashflowOverlayColor, cashflowOverlayVisible, cashflowPointByTime, formatDisplayCurrency, formatSensitiveCurrency, groupKey, legend, mounted, overlayCashflowPoints, points, preferencesLoadedGroup, privacyMode, theme]);
 
   function updateLegend(name: string, patch: Partial<LegendPreference>) {
     setLegend((current) => current.map((item) => (item.name === name ? { ...item, ...patch } : item)));

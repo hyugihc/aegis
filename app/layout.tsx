@@ -23,13 +23,15 @@ const themeInitScript = `
 try {
   var t = localStorage.getItem("aegis:theme");
   var root = document.documentElement;
+  root.classList.remove("dark", "light", "theme-dark", "theme-light", "theme-ember", "theme-dawn");
   if (t === "light") {
-    root.classList.remove("dark");
-    root.classList.add("light");
+    root.classList.add("light", "theme-light");
     root.setAttribute("data-theme", "light");
+  } else if (t === "ember" || t === "dawn") {
+    root.classList.add("dark", "theme-" + t);
+    root.setAttribute("data-theme", t);
   } else {
-    root.classList.remove("light");
-    root.classList.add("dark");
+    root.classList.add("dark", "theme-dark");
     root.setAttribute("data-theme", "dark");
   }
 } catch (e) {}

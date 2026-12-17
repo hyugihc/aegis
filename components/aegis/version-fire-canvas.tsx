@@ -2,8 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
+import { getThemeTone, type AppTheme, type FirePhaseKey } from "@/lib/themes";
 
-export type FirePhaseKey = "Dawn" | "Ember" | "Horizon" | "Aura" | "Aether";
+export type { FirePhaseKey };
 
 type PhaseVisualPreset = {
   modeIndex: number; // 0: Dawn, 1: Ember, 2: Horizon, 3: Aura, 4: Aether
@@ -35,12 +36,12 @@ const FIRE_PRESETS: Record<FirePhaseKey, PhaseVisualPreset> = {
     turbulence: 1.85,
     swirl: 0.35,
     dark: {
-      bg: "#090705",
-      outer: "#b45309",
-      mid: "#f59e0b",
-      core: "#fef3c7",
-      sparkA: "#fbbf24",
-      sparkB: "#fde68a",
+      bg: "#121028",
+      outer: "#db4a73",
+      mid: "#fbbf24",
+      core: "#fef9c3",
+      sparkA: "#fde047",
+      sparkB: "#fda4af",
     },
     light: {
       bg: "#fffaf0",
@@ -57,10 +58,10 @@ const FIRE_PRESETS: Record<FirePhaseKey, PhaseVisualPreset> = {
     turbulence: 2.55,
     swirl: 0.65,
     dark: {
-      bg: "#0a0504",
-      outer: "#991b1b",
+      bg: "#140403",
+      outer: "#b91c1c",
       mid: "#f97316",
-      core: "#fde047",
+      core: "#fef08a",
       sparkA: "#fb923c",
       sparkB: "#ef4444",
     },
@@ -160,6 +161,7 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform float uSwirl;
   uniform float uMode;
   uniform float uLightMode;
+  uniform float uFooterMode;
   uniform vec2 uResolution;
   uniform vec2 uPointer;
   uniform vec3 uBgColor;
@@ -265,6 +267,54 @@ const FRAGMENT_SHADER = /* glsl */ `
     float shockwave = exp(-abs(dist - ringRadius) * 14.0) * uBurst * 1.1;
     float flash = exp(-dist * 1.6) * uBurst * 0.65;
 
+    if (uFooterMode > 0.5) {
+      float spanX = uv.x * clamp(aspect * 0.72, 1.4, 6.2);
+      float edgeX = smoothstep(0.0, 0.08, uv.x) * smoothstep(1.0, 0.92, uv.x);
+      float pointerShift = uPointer.x * 0.14;
+      float footerFlame = 0.0;
+
+      // Mode 0: Dawn — serene golden-rose sunrise horizon glow
+      if (w0 > 0.01) {
+        float nDawn = fbm(vec2((spanX - pointerShift) * 1.15, uv.y * 2.2 - t * 0.65));
+        float rays = 0.5 + 0.5 * sin((spanX - pointerShift) * 4.2 + t * 0.85 + nDawn * 1.8);
+        float horizonBed = exp(-uv.y * 2.65);
+        float dawnPlume = smoothstep(0.95, 0.0, uv.y) * (0.48 + nDawn * 0.55 + rays * 0.22);
+        footerFlame += w0 * (horizonBed * 0.78 + dawnPlume * 0.42);
+      }
+
+      // Mode 1: Ember — turbulent volcanic flame tongues across the hearth
+      if (w1 > 0.01) {
+        float n1 = fbm(vec2((spanX - pointerShift) * 1.85, uv.y * 2.4 - t * 1.45));
+        float n2 = fbm(vec2((spanX - pointerShift) * 3.1 + n1 * 1.1, uv.y * 3.6 - t * 2.15));
+        float tongues = smoothstep(0.98, 0.0, uv.y + (1.0 - n1) * 0.32);
+        float hearthBed = exp(-uv.y * 3.2) * 0.65;
+        footerFlame += w1 * clamp((n1 * 0.58 + n2 * 0.56) * tongues * 1.25 + hearthBed, 0.0, 1.35);
+      }
+
+      // Fallback for other phases if rendered in footer
+      float wOther = max(w2, max(w3, w4));
+      if (wOther > 0.01) {
+        float nOther = fbm(vec2((spanX - pointerShift) * 1.6 - t * 0.35, uv.y * 2.4 - t * 1.1));
+        float waveGlow = exp(-uv.y * 2.8) * (0.62 + nOther * 0.72);
+        footerFlame += wOther * waveGlow;
+      }
+
+      float burstWave = exp(-abs(uv.y - (1.0 - uBurst) * 0.85) * 8.0) * uBurst * 0.9;
+      float burstLift = exp(-uv.y * 1.8) * uBurst * 0.55;
+      float footerIntensity = clamp(footerFlame + burstWave + burstLift, 0.0, 1.35);
+
+      vec3 footerCol = mix(uOuterColor, uMidColor, smoothstep(0.22, 0.72, footerIntensity));
+      footerCol = mix(footerCol, uCoreColor, smoothstep(0.68, 1.15, footerIntensity));
+      if (uLightMode > 0.5) {
+        footerCol = mix(footerCol, uMidColor, 0.25);
+      }
+
+      float topFade = smoothstep(1.0, 0.08, uv.y);
+      float alpha = clamp(footerIntensity * 1.12 * topFade * (0.35 + 0.65 * edgeX), 0.0, 0.94);
+      gl_FragColor = vec4(footerCol, alpha);
+      return;
+    }
+
     float intensity = clamp(flame + shockwave + flash, 0.0, 1.35);
 
     vec3 col = mix(uBgColor, uOuterColor, smoothstep(0.05, 0.42, intensity));
@@ -291,6 +341,8 @@ const PARTICLE_VERTEX_SHADER = /* glsl */ `
   uniform float uBurst;
   uniform float uMode;
   uniform float uSpeed;
+  uniform float uFooterMode;
+  uniform float uAspect;
   varying float vAlpha;
   varying float vSeed;
 
@@ -303,6 +355,17 @@ const PARTICLE_VERTEX_SHADER = /* glsl */ `
     float life = fract(aSeed + uTime * (0.14 + aScale * 0.08) * uSpeed);
     float x = pos.x;
     float y = mix(-1.05, 1.1, life);
+
+    if (uFooterMode > 0.5) {
+      x = pos.x * clamp(uAspect * 0.45, 1.0, 4.5) + sin(t * 1.5 + aSeed * 15.0) * 0.12;
+      y = mix(-1.05, 0.92, life) + uBurst * 0.35 * (0.4 + aScale);
+      vAlpha = sin(life * 3.14159) * (0.45 + 0.55 * aScale) * smoothstep(1.0, 0.68, life) + uBurst * 0.3;
+
+      vec4 footerMv = modelViewMatrix * vec4(x, y, pos.z, 1.0);
+      gl_PointSize = (9.0 + aScale * 16.0 + uBurst * 9.0) * (1.0 / max(1.0, -footerMv.z));
+      gl_Position = projectionMatrix * footerMv;
+      return;
+    }
 
     // Mode-specific motion overlays
     float w2 = max(0.0, 1.0 - abs(uMode - 2.0)); // Horizon: horizontal sweep
@@ -362,11 +425,15 @@ export function VersionFireCanvas({
   phaseKey,
   theme,
   burstNonce,
+  particleCount = 220,
+  layout = "full",
   className = "",
 }: {
   phaseKey: FirePhaseKey;
-  theme: "dark" | "light";
+  theme: AppTheme;
   burstNonce: number;
+  particleCount?: number;
+  layout?: "full" | "footer";
   className?: string;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -374,18 +441,21 @@ export function VersionFireCanvas({
 
   const targetRef = useRef<{
     preset: PhaseVisualPreset;
-    theme: "dark" | "light";
+    theme: AppTheme;
     burst: number;
+    layout: "full" | "footer";
   }>({
     preset: FIRE_PRESETS[phaseKey] ?? FIRE_PRESETS.Ember,
     theme,
     burst: 0,
+    layout,
   });
 
   useEffect(() => {
     targetRef.current.preset = FIRE_PRESETS[phaseKey] ?? FIRE_PRESETS.Ember;
     targetRef.current.theme = theme;
-  }, [phaseKey, theme]);
+    targetRef.current.layout = layout;
+  }, [phaseKey, theme, layout]);
 
   useEffect(() => {
     if (burstNonce > 0) {
@@ -401,13 +471,15 @@ export function VersionFireCanvas({
     try {
       renderer = new THREE.WebGLRenderer({
         antialias: true,
-        alpha: false,
+        alpha: true,
         powerPreference: "high-performance",
       });
     } catch {
       const timer = window.setTimeout(() => setWebglFailed(true), 0);
       return () => window.clearTimeout(timer);
     }
+
+    renderer.setClearColor(0x000000, 0);
 
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.domElement.style.width = "100%";
@@ -420,7 +492,13 @@ export function VersionFireCanvas({
     camera.position.z = 2.0;
 
     const initialPreset = targetRef.current.preset;
-    const initialPalette = targetRef.current.theme === "light" ? initialPreset.light : initialPreset.dark;
+    const initialTone = getThemeTone(targetRef.current.theme);
+    const initialIsLight = initialTone === "light";
+    const initialPalette = initialIsLight ? initialPreset.light : initialPreset.dark;
+
+    const initialIsFooter = targetRef.current.layout === "footer";
+    const initialW = container.clientWidth || 800;
+    const initialH = container.clientHeight || 300;
 
     const bgUniforms = {
       uTime: { value: 0 },
@@ -429,8 +507,9 @@ export function VersionFireCanvas({
       uTurbulence: { value: initialPreset.turbulence },
       uSwirl: { value: initialPreset.swirl },
       uMode: { value: initialPreset.modeIndex },
-      uLightMode: { value: targetRef.current.theme === "light" ? 1 : 0 },
-      uResolution: { value: new THREE.Vector2(container.clientWidth || 800, container.clientHeight || 300) },
+      uLightMode: { value: initialIsLight ? 1 : 0 },
+      uFooterMode: { value: initialIsFooter ? 1 : 0 },
+      uResolution: { value: new THREE.Vector2(initialW, initialH) },
       uPointer: { value: new THREE.Vector2(0, 0) },
       uBgColor: { value: new THREE.Color(initialPalette.bg) },
       uOuterColor: { value: new THREE.Color(initialPalette.outer) },
@@ -443,6 +522,7 @@ export function VersionFireCanvas({
       vertexShader: VERTEX_SHADER,
       fragmentShader: FRAGMENT_SHADER,
       uniforms: bgUniforms,
+      transparent: true,
       depthWrite: false,
       depthTest: false,
     });
@@ -450,11 +530,11 @@ export function VersionFireCanvas({
     bgMesh.frustumCulled = false;
     scene.add(bgMesh);
 
-    const particleCount = 220;
-    const positions = new Float32Array(particleCount * 3);
-    const seeds = new Float32Array(particleCount);
-    const scales = new Float32Array(particleCount);
-    for (let i = 0; i < particleCount; i++) {
+    const safeParticleCount = Math.max(40, Math.min(320, Math.round(particleCount)));
+    const positions = new Float32Array(safeParticleCount * 3);
+    const seeds = new Float32Array(safeParticleCount);
+    const scales = new Float32Array(safeParticleCount);
+    for (let i = 0; i < safeParticleCount; i++) {
       // Deterministic pseudo-random distribution so particles are balanced on mount
       const s1 = Math.sin(i * 12.9898) * 43758.5453;
       const r1 = s1 - Math.floor(s1);
@@ -480,7 +560,9 @@ export function VersionFireCanvas({
       uBurst: { value: 0 },
       uMode: { value: initialPreset.modeIndex },
       uSpeed: { value: initialPreset.speed },
-      uLightMode: { value: targetRef.current.theme === "light" ? 1 : 0 },
+      uFooterMode: { value: initialIsFooter ? 1 : 0 },
+      uAspect: { value: initialW / Math.max(1, initialH) },
+      uLightMode: { value: initialIsLight ? 1 : 0 },
       uSparkColorA: { value: new THREE.Color(initialPalette.sparkA) },
       uSparkColorB: { value: new THREE.Color(initialPalette.sparkB) },
     };
@@ -491,7 +573,7 @@ export function VersionFireCanvas({
       uniforms: particleUniforms,
       transparent: true,
       depthWrite: false,
-      blending: targetRef.current.theme === "light" ? THREE.NormalBlending : THREE.AdditiveBlending,
+      blending: initialIsLight ? THREE.NormalBlending : THREE.AdditiveBlending,
     });
     const particles = new THREE.Points(particleGeometry, particleMaterial);
     scene.add(particles);
@@ -514,6 +596,7 @@ export function VersionFireCanvas({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       bgUniforms.uResolution.value.set(w, h);
+      particleUniforms.uAspect.value = w / h;
     };
     resize();
 
@@ -535,8 +618,8 @@ export function VersionFireCanvas({
       lastTime = now;
 
       const state = targetRef.current;
-      const palette = state.theme === "light" ? state.preset.light : state.preset.dark;
-      const isLight = state.theme === "light";
+      const isLight = getThemeTone(state.theme) === "light";
+      const palette = isLight ? state.preset.light : state.preset.dark;
 
       const desiredBlending = isLight ? THREE.NormalBlending : THREE.AdditiveBlending;
       if (particleMaterial.blending !== desiredBlending) {
@@ -569,6 +652,10 @@ export function VersionFireCanvas({
       const lightGoal = isLight ? 1 : 0;
       bgUniforms.uLightMode.value = THREE.MathUtils.lerp(bgUniforms.uLightMode.value, lightGoal, lerpAlpha);
       particleUniforms.uLightMode.value = bgUniforms.uLightMode.value;
+
+      const footerGoal = state.layout === "footer" ? 1 : 0;
+      bgUniforms.uFooterMode.value = footerGoal;
+      particleUniforms.uFooterMode.value = footerGoal;
 
       bgUniforms.uPointer.value.lerp(pointerTarget, lerpAlpha);
 
@@ -605,20 +692,24 @@ export function VersionFireCanvas({
         container.removeChild(renderer.domElement);
       }
     };
-  }, []);
+  }, [particleCount]);
 
   const fallbackPalette =
-    (FIRE_PRESETS[phaseKey] ?? FIRE_PRESETS.Ember)[theme === "light" ? "light" : "dark"];
+    (FIRE_PRESETS[phaseKey] ?? FIRE_PRESETS.Ember)[getThemeTone(theme)];
+  const hasPositionClass = /\b(fixed|absolute|sticky|relative|static)\b/.test(className);
 
   return (
     <div
       ref={containerRef}
       aria-hidden="true"
-      className={`pointer-events-none relative overflow-hidden ${className}`}
+      className={`pointer-events-none ${hasPositionClass ? "" : "relative"} overflow-hidden ${className}`}
       style={
         webglFailed
           ? {
-              background: `radial-gradient(circle at 50% 80%, ${fallbackPalette.mid}55, ${fallbackPalette.outer}28 45%, ${fallbackPalette.bg} 100%)`,
+              background:
+                layout === "footer"
+                  ? `linear-gradient(to top, ${fallbackPalette.mid}55, ${fallbackPalette.outer}28 45%, transparent 100%)`
+                  : `radial-gradient(circle at 50% 80%, ${fallbackPalette.mid}55, ${fallbackPalette.outer}28 45%, ${fallbackPalette.bg} 100%)`,
             }
           : undefined
       }

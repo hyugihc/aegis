@@ -2,12 +2,26 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { Flame, KeyRound, LogIn, ShieldCheck, Sparkles, Mail, Lock, Eye, EyeOff, UserPlus, Calculator, ArrowRight } from "lucide-react";
+import { LogIn, Sparkles, Mail, Lock, Eye, EyeOff, UserPlus, Calculator, ArrowRight, Flame } from "lucide-react";
 import { signInWithPopup, signInWithEmailAndPassword, createUserWithEmailAndPassword } from "firebase/auth";
 import { firebaseAuth, googleProvider } from "@/lib/firebase";
+import { AegisLogo } from "@/components/aegis/aegis-logo";
 import { appRelease } from "@/components/aegis/constants";
+import { VersionFireCanvas, type FirePhaseKey } from "@/components/aegis/version-fire-canvas";
+import { usePortfolioContext } from "@/context/portfolio-context";
+import { getThemeFirePhase } from "@/lib/themes";
+
+const VALID_FIRE_PHASES: FirePhaseKey[] = ["Dawn", "Ember", "Horizon", "Aura", "Aether"];
 
 export function LoginScreen() {
+  const { theme } = usePortfolioContext();
+  const isLight = theme === "light";
+  const activePhase: FirePhaseKey =
+    getThemeFirePhase(theme) ??
+    (VALID_FIRE_PHASES.includes(appRelease.codeName as FirePhaseKey)
+      ? (appRelease.codeName as FirePhaseKey)
+      : "Ember");
+  const [burstNonce, setBurstNonce] = useState(0);
   const [emailMode, setEmailMode] = useState<"signin" | "signup">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -89,28 +103,30 @@ export function LoginScreen() {
   }
 
   return (
-    <main className="relative min-h-screen overflow-hidden bg-[#050505] px-4 py-6 text-zinc-100 sm:px-6 lg:px-8">
-      {/* Background Gradients */}
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(75%_65%_at_50%_18%,rgba(245,158,11,0.16),transparent_52%),linear-gradient(180deg,rgba(255,255,255,0.04),transparent_26rem)]" />
-
-      {/* Animated Fire Effect */}
-      <div className="login-fire" aria-hidden="true">
-        <span className="login-fire-core" />
-        <span className="login-fire-tongue login-fire-tongue-1" />
-        <span className="login-fire-tongue login-fire-tongue-2" />
-        <span className="login-fire-tongue login-fire-tongue-3" />
+    <main className="relative flex min-h-screen flex-col justify-between overflow-x-clip bg-transparent px-4 py-6 text-[var(--foreground)] sm:px-6 lg:px-8">
+      {/* Bottom Footer Hearth Fire (Three.js) */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 bottom-0 z-0 h-56 w-full overflow-hidden sm:h-64"
+      >
+        <VersionFireCanvas
+          phaseKey={activePhase}
+          theme={theme}
+          burstNonce={burstNonce}
+          particleCount={170}
+          layout="footer"
+          className="absolute inset-0 h-full w-full opacity-95"
+        />
       </div>
 
-      <div className="relative mx-auto grid min-h-[calc(100vh-3rem)] max-w-6xl items-center gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(22rem,0.65fr)]">
+      <div className="relative z-10 mx-auto my-auto grid w-full max-w-6xl flex-1 items-center gap-8 py-4 lg:grid-cols-[minmax(0,1fr)_minmax(22rem,0.65fr)]">
         {/* Pitch / Hero Section */}
         <section className="max-w-3xl">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="inline-flex items-center gap-2 rounded-md border border-amber-300/20 bg-black/25 px-3 py-1.5 text-xs font-semibold uppercase tracking-[0.22em] text-amber-200">
-              <ShieldCheck size={14} /> Aegis
-            </div>
+          <div className="flex flex-wrap items-center gap-3.5">
+            <AegisLogo variant="horizontal" themeMode={isLight ? "light" : "dark"} className="h-11 sm:h-12" />
             <Link
               href="/version"
-              className="group inline-flex items-center gap-2 rounded-md border border-orange-500/25 bg-orange-500/10 px-3 py-1.5 text-xs font-medium text-orange-200 shadow-[0_0_15px_rgba(249,115,22,0.1)] transition-all hover:border-orange-500/50 hover:bg-orange-500/20 hover:text-white"
+              className="group inline-flex items-center gap-2 rounded-md border border-orange-500/25 bg-orange-500/10 px-3 py-1.5 text-xs font-medium text-orange-200 shadow-[0_0_15px_rgba(249,115,22,0.1)] backdrop-blur-md transition-all hover:border-orange-500/50 hover:bg-orange-500/20 hover:text-white"
             >
               <Sparkles size={13} className="text-orange-400" />
               <span>v{appRelease.versionNumber} {appRelease.codeName}</span>
@@ -118,6 +134,15 @@ export function LoginScreen() {
               <span className="text-[11px] text-orange-300/80 group-hover:text-orange-200">Roadmap & Changelog</span>
               <ArrowRight size={12} className="transition-transform group-hover:translate-x-0.5" />
             </Link>
+            <button
+              type="button"
+              onClick={() => setBurstNonce((prev) => prev + 1)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-amber-400/30 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-amber-200 backdrop-blur-md transition hover:border-amber-400/60 hover:bg-amber-500/25 cursor-pointer"
+              title={`Picu kobaran api Three.js (${activePhase})`}
+            >
+              <Flame size={12} className="text-orange-400" />
+              <span>Nyalakan Api</span>
+            </button>
           </div>
           <h1 className="mt-6 text-4xl font-semibold tracking-tight text-white sm:text-6xl">
             Portfolio clarity, guarded.
@@ -173,8 +198,8 @@ export function LoginScreen() {
 
           <div className="p-6 sm:p-7">
             {/* Header */}
-            <div className="flex h-12 w-12 items-center justify-center rounded-md border border-amber-300/25 bg-amber-300/[0.08] text-amber-200">
-              <Flame size={22} />
+            <div className="inline-flex h-14 w-14 items-center justify-center rounded-xl border border-amber-300/20 bg-amber-300/[0.06] p-2">
+              <AegisLogo variant="icon" themeMode="dark" className="h-10 w-10" />
             </div>
             <p className="mt-6 text-xs font-semibold uppercase tracking-wider text-amber-200">Secure workspace</p>
             <h2 className="mt-2 text-2xl font-semibold text-white">Masuk ke Aegis</h2>
@@ -317,6 +342,7 @@ export function LoginScreen() {
                 onClick={() => {
                   setEmailMode(emailMode === "signin" ? "signup" : "signin");
                   setError("");
+                  setBurstNonce((prev) => prev + 1);
                 }}
                 className="text-xs text-amber-200/70 hover:text-amber-200 transition-colors underline decoration-dotted underline-offset-4 cursor-pointer"
                 disabled={busy}
@@ -328,41 +354,13 @@ export function LoginScreen() {
             </div>
 
             {/* Footer Notice */}
-            <div className="mt-6 flex items-center justify-between border-t border-white/5 pt-4 text-xs text-zinc-500">
-              <div className="flex items-center gap-2">
-                <Sparkles size={14} className="text-amber-200" />
-                <span>Private command center</span>
-              </div>
-              <Link
-                href="/version"
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-400 transition hover:text-amber-300 hover:underline"
-              >
-                <span>v{appRelease.versionNumber} Roadmap</span>
-                <ArrowRight size={10} />
-              </Link>
+            <div className="mt-6 flex items-center gap-2 border-t border-white/5 pt-4 text-xs text-zinc-500">
+              <Sparkles size={14} className="text-amber-200" />
+              <span>Private command center</span>
             </div>
           </div>
         </section>
       </div>
-
-      {/* Page Footer */}
-      <footer className="relative mx-auto mt-6 max-w-6xl border-t border-white/5 pt-4 pb-2">
-        <div className="flex flex-col items-center justify-between gap-3 text-center sm:flex-row sm:text-left text-xs text-zinc-500">
-          <Link
-            href="/version"
-            className="inline-flex items-center gap-2 text-zinc-400 transition hover:text-amber-300"
-          >
-            <span className="h-1.5 w-1.5 rounded-full bg-orange-400 animate-pulse" />
-            <span>Aegis v{appRelease.version} @{appRelease.month} {appRelease.year} — Codename {appRelease.codeName}</span>
-            <span className="rounded border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-zinc-400">
-              Version & Roadmap
-            </span>
-          </Link>
-          <div className="text-[11px] text-zinc-600">
-            Aegis Portfolio Guard
-          </div>
-        </div>
-      </footer>
     </main>
   );
 }

@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { SetStateAction, useState } from "react";
 import type React from "react";
@@ -21,12 +21,10 @@ import {
   KeyRound,
   Loader2,
   Lock,
-  Moon,
   RefreshCw,
   Settings,
   Share2,
   Shield,
-  Sun,
   Trash2,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
@@ -35,6 +33,8 @@ import { ShareManagerPage } from "@/components/aegis/share-page";
 import { MasterDataPage } from "@/components/aegis/master-data-page";
 import { BackupRestorePanel } from "@/components/aegis/backup-restore-panel";
 import { FirebaseQuotaPanel } from "@/components/aegis/firebase-quota-panel";
+import { renderThemeIcon } from "@/components/aegis/theme-switcher";
+import { THEME_DEFINITIONS, getThemeDefinition, type AppTheme } from "@/lib/themes";
 import { usePortfolioContext } from "@/context/portfolio-context";
 import {
   DEFAULT_ALPHA_VANTAGE_API_KEY,
@@ -70,7 +70,7 @@ const navGroups: Array<{
   {
     group: "Workspace",
     items: [
-      { id: "general", label: "General & Theme", desc: "Tampilan Light/Dark & notifikasi", Icon: Settings },
+      { id: "general", label: "General & Theme", desc: "Tema, mata uang & notifikasi", Icon: Settings },
       { id: "masters", label: "Master Data", desc: "Assets, API harga & kategori", Icon: Database },
       { id: "backup", label: "Backup & Restore", desc: "Ekspor ZIP/JSON & restore point", Icon: Archive },
       { id: "quota", label: "Firebase Quota", desc: "Monitor read, write & delete harian", Icon: Gauge },
@@ -104,7 +104,7 @@ export function SettingsPage({
   userId?: string;
   initialTab?: SettingsTab;
 }) {
-  const { theme, setTheme } = usePortfolioContext();
+  const { theme, setTheme, displayCurrency, setDisplayCurrency, usdIdrRate } = usePortfolioContext();
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [mcpClient, setMcpClient] = useState<McpClientType>("claude");
   const [includeKeyInUrl, setIncludeKeyInUrl] = useState(false);
@@ -326,10 +326,15 @@ export function SettingsPage({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-black/20 px-3 py-1 text-[11px] font-semibold text-zinc-300">
-              {theme === "dark" ? <Moon size={12} className="text-amber-300" /> : <Sun size={12} className="text-orange-400" />}
-              {theme === "dark" ? "Dark Ember" : "Light Forge"}
-            </span>
+            {(() => {
+              const activeThemeDef = getThemeDefinition(theme);
+              return (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-black/20 px-3 py-1 text-[11px] font-semibold text-zinc-300">
+                  {renderThemeIcon(theme, 12)}
+                  {activeThemeDef.name}
+                </span>
+              );
+            })()}
             <span
               className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold ${
                 mcpEnabled
@@ -413,56 +418,175 @@ export function SettingsPage({
               {/* Theme Picker */}
               <SectionCard icon={<Flame size={18} />} title="Aegis Theme Mode" eyebrow="Appearance">
                 <p className="mb-4 text-xs text-zinc-400">
-                  Pilih mode gelap atau terang sambil mempertahankan identitas warna api &amp; amber khas Aegis.
+                  Pilih tema aktif (Dark, Terang, Ember Bara Api, atau Dawn Fajar Pertama). Tema fase rilis berikutnya akan aktif otomatis saat Aegis mencapai versi tersebut.
                 </p>
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <button
-                    type="button"
-                    onClick={() => setTheme("dark")}
-                    className={`rounded-xl border p-4 text-left transition ${
-                      theme === "dark"
-                        ? "border-amber-400/60 bg-amber-400/10 ring-1 ring-amber-400/30"
-                        : "border-white/10 bg-black/20 hover:border-white/25"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="inline-flex items-center gap-2 text-sm font-semibold text-white">
-                        <Moon size={16} className="text-amber-300" /> Dark Ember
-                      </span>
-                      {theme === "dark" ? <span className="badge badge-green">Active</span> : null}
-                    </div>
-                    <div className="aegis-dark-swatch mt-3 flex h-12 items-center gap-2 rounded-lg border border-white/10 bg-[#0b0b0c] px-3">
-                      <span className="h-5 w-5 rounded-full bg-gradient-to-tr from-amber-500 to-orange-500" />
-                      <div className="space-y-1 flex-1">
-                        <div className="h-2 w-24 rounded bg-amber-300/70" />
-                        <div className="h-1.5 w-16 rounded bg-zinc-700" />
-                      </div>
-                    </div>
-                  </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setTheme("light")}
-                    className={`rounded-xl border p-4 text-left transition ${
-                      theme === "light"
-                        ? "border-amber-500 bg-amber-500/10 ring-1 ring-amber-500/40"
-                        : "border-white/10 bg-black/20 hover:border-white/25"
-                    }`}
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {THEME_DEFINITIONS.filter((item) => item.unlocked).map((item) => {
+                    const isSelected = theme === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setTheme(item.id as AppTheme)}
+                        className={`rounded-xl border p-4 text-left transition cursor-pointer ${
+                          isSelected
+                            ? "border-amber-400/60 bg-amber-400/10 ring-1 ring-amber-400/35"
+                            : "border-white/10 bg-black/20 hover:border-white/25"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <span className="inline-flex items-center gap-2 text-sm font-semibold text-white">
+                              {renderThemeIcon(item.id, 16)}
+                              <span>{item.name}</span>
+                            </span>
+                            <p className="mt-0.5 text-[11px] font-medium text-amber-300/85">
+                              {item.subtitle}
+                            </p>
+                          </div>
+                          {isSelected ? (
+                            <span className="badge badge-green shrink-0">Active</span>
+                          ) : item.badgeText ? (
+                            <span className="rounded border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] font-mono text-zinc-400 shrink-0">
+                              {item.badgeText}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <p className="mt-2 text-xs leading-relaxed text-zinc-400">
+                          {item.description}
+                        </p>
+
+                        <div
+                          className="mt-3 flex h-11 items-center gap-2.5 rounded-lg border px-3"
+                          style={{
+                            backgroundColor: item.swatches[0],
+                            borderColor: `${item.swatches[1]}55`,
+                          }}
+                        >
+                          <span
+                            className="h-5 w-5 shrink-0 rounded-full"
+                            style={{
+                              background: `linear-gradient(135deg, ${item.swatches[1]}, ${item.swatches[2]})`,
+                            }}
+                          />
+                          <div className="flex-1 space-y-1">
+                            <div
+                              className="h-2 w-24 rounded"
+                              style={{ backgroundColor: item.swatches[1], opacity: 0.85 }}
+                            />
+                            <div
+                              className="h-1.5 w-16 rounded"
+                              style={{ backgroundColor: item.swatches[2], opacity: 0.55 }}
+                            />
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-6 border-t border-white/10 pt-5">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                      <Lock size={13} className="text-zinc-500" />
+                      Tema Versi Mendatang (Belum Aktif)
+                    </h4>
+                    <span className="text-[11px] text-zinc-500">
+                      Terbuka saat Aegis mencapai versi terkait
+                    </span>
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    {THEME_DEFINITIONS.filter((item) => !item.unlocked).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        disabled
+                        aria-disabled="true"
+                        title={`Belum tersedia — terbuka di Aegis ${item.requiredVersion}`}
+                        className="rounded-xl border border-white/10 bg-black/20 p-3.5 text-left opacity-65 cursor-not-allowed"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-zinc-200">
+                              {renderThemeIcon(item.id, 15)}
+                              <span>{item.name}</span>
+                            </span>
+                            <p className="mt-0.5 text-[11px] font-medium text-zinc-400">
+                              {item.subtitle}
+                            </p>
+                          </div>
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded border border-white/15 bg-black/30 px-2 py-0.5 text-[10px] font-mono text-zinc-300">
+                            <Lock size={10} />
+                            {item.requiredVersion}
+                          </span>
+                        </div>
+
+                        <p className="mt-2 text-[11px] leading-relaxed text-zinc-400">
+                          {item.description}
+                        </p>
+
+                        <div
+                          className="mt-3 flex h-8 items-center gap-2 rounded-lg border px-2.5"
+                          style={{
+                            backgroundColor: item.swatches[0],
+                            borderColor: `${item.swatches[1]}44`,
+                          }}
+                        >
+                          <span
+                            className="h-3.5 w-3.5 shrink-0 rounded-full"
+                            style={{
+                              background: `linear-gradient(135deg, ${item.swatches[1]}, ${item.swatches[2]})`,
+                            }}
+                          />
+                          <div
+                            className="h-1.5 w-16 rounded"
+                            style={{ backgroundColor: item.swatches[1], opacity: 0.7 }}
+                          />
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </SectionCard>
+
+              <SectionCard icon={<Globe2 size={18} />} title="Display Currency" eyebrow="Mata Uang Tampilan">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <p className="text-sm font-medium text-white">
+                      Pilih mata uang tampilan nominal portofolio
+                    </p>
+                    <p className="mt-1 text-xs text-zinc-400">
+                      Kurs aktif: 1 USD ≈ Rp {Math.round(usdIdrRate).toLocaleString("id-ID")}
+                    </p>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Pilih mata uang tampilan"
+                    className="inline-flex shrink-0 rounded-xl border border-white/10 bg-black/25 p-1"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="inline-flex items-center gap-2 text-sm font-semibold text-white">
-                        <Sun size={16} className="text-orange-400" /> Light Forge
-                      </span>
-                      {theme === "light" ? <span className="badge badge-green">Active</span> : null}
-                    </div>
-                    <div className="mt-3 flex h-12 items-center gap-2 rounded-lg border border-amber-900/15 bg-[#faf5ec] px-3">
-                      <span className="h-5 w-5 rounded-full bg-gradient-to-tr from-amber-500 to-red-500" />
-                      <div className="space-y-1 flex-1">
-                        <div className="h-2 w-24 rounded bg-amber-700/75" />
-                        <div className="h-1.5 w-16 rounded bg-stone-300" />
-                      </div>
-                    </div>
-                  </button>
+                    {(["IDR", "USD"] as const).map((currencyOption) => {
+                      const isSelected = displayCurrency === currencyOption;
+                      return (
+                        <button
+                          key={currencyOption}
+                          type="button"
+                          onClick={() => setDisplayCurrency(currencyOption)}
+                          aria-pressed={isSelected}
+                          className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition cursor-pointer ${
+                            isSelected
+                              ? "bg-amber-400/20 text-amber-200 ring-1 ring-amber-400/45 shadow-sm"
+                              : "text-zinc-400 hover:text-white"
+                          }`}
+                        >
+                          <span>{currencyOption === "IDR" ? "Rp" : "$"}</span>
+                          <span>{currencyOption}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </SectionCard>
 
@@ -630,6 +754,44 @@ export function SettingsPage({
 
           {activeTab === "ai" ? (
             <SectionCard icon={<Brain size={18} />} title="AI Analyst" eyebrow="DSS">
+              <SectionCard icon={<Globe2 size={18} />} title="Display Currency" eyebrow="Mata Uang Tampilan">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <p className="text-sm font-medium text-white">
+                      Pilih mata uang tampilan nominal portofolio
+                    </p>
+                    <p className="mt-1 text-xs text-zinc-400">
+                      Kurs aktif: 1 USD ≈ Rp {Math.round(usdIdrRate).toLocaleString("id-ID")}
+                    </p>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Pilih mata uang tampilan"
+                    className="inline-flex shrink-0 rounded-xl border border-white/10 bg-black/25 p-1"
+                  >
+                    {(["IDR", "USD"] as const).map((currencyOption) => {
+                      const isSelected = displayCurrency === currencyOption;
+                      return (
+                        <button
+                          key={currencyOption}
+                          type="button"
+                          onClick={() => setDisplayCurrency(currencyOption)}
+                          aria-pressed={isSelected}
+                          className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition cursor-pointer ${
+                            isSelected
+                              ? "bg-amber-400/20 text-amber-200 ring-1 ring-amber-400/45 shadow-sm"
+                              : "text-zinc-400 hover:text-white"
+                          }`}
+                        >
+                          <span>{currencyOption === "IDR" ? "Rp" : "$"}</span>
+                          <span>{currencyOption}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </SectionCard>
+
               <div className="grid gap-4 lg:grid-cols-2">
                 <label className="flex items-center justify-between gap-4 rounded-lg border border-white/10 bg-black/20 p-4 text-sm text-zinc-300">
                   <span>

@@ -1,20 +1,21 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { signOut } from "firebase/auth";
-import { 
-  BarChart3, 
+import {
+  BarChart3,
   Bot,
   CalendarDays,
   Calculator,
-  Landmark, 
-  Link2, 
+  ChevronDown,
+  Landmark,
+  Link2,
   LogIn,
-  LogOut, 
-  Menu, 
-  Settings, 
+  LogOut,
+  Menu,
+  Settings,
   X,
   Eye,
   EyeOff,
@@ -24,10 +25,8 @@ import {
   CreditCard,
   HardDrive,
   Loader2,
-  Moon,
   ShieldAlert,
   Sparkles,
-  Sun
 } from "lucide-react";
 import { firebaseAuth } from "@/lib/firebase";
 import {
@@ -38,116 +37,133 @@ import {
 import { useFirebaseQuotaGuard } from "@/lib/use-firebase-quota-guard";
 import { usePortfolioContext } from "@/context/portfolio-context";
 import { LoginScreen } from "@/components/aegis/login-screen";
+import { AegisLogo } from "@/components/aegis/aegis-logo";
 import { appRelease } from "@/components/aegis/constants";
+import { VersionFireCanvas } from "@/components/aegis/version-fire-canvas";
+import { getThemeFirePhase, type FirePhaseKey } from "@/lib/themes";
+
+const DESKTOP_SYNC_BADGE_BASE =
+  "group relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border text-xs font-medium transition-all cursor-pointer";
+
+const MOBILE_SYNC_BADGE_BASE =
+  "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-all cursor-pointer";
+
+function SyncBadgeButton({
+  className,
+  tooltip,
+  title,
+  children,
+}: {
+  className: string;
+  tooltip: string;
+  title: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => openQuotaGuardModal({ source: "Header Status" })}
+      className={`${DESKTOP_SYNC_BADGE_BASE} ${className}`}
+      title={title}
+      aria-label={tooltip}
+    >
+      {children}
+      <span
+        role="tooltip"
+        className="aegis-theme-popover pointer-events-none absolute right-0 top-full z-[70] mt-2 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-medium text-zinc-100 opacity-0 shadow-xl transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
+      >
+        {tooltip}
+      </span>
+    </button>
+  );
+}
 
 function renderSyncBadge(status: string, guard: QuotaGuardStatus, hasUnsynced: boolean) {
   if (guard.isDecisionRequired) {
     return (
-      <button
-        type="button"
-        onClick={() => openQuotaGuardModal({ source: "Header Status" })}
-        className="flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-xs text-rose-200 transition-all hover:bg-rose-500/25 sm:px-2.5 sm:py-1 animate-pulse cursor-pointer"
+      <SyncBadgeButton
+        className="border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25 animate-pulse"
+        tooltip="Kuota Habis — klik untuk pilih mode"
         title="Kuota gratis Firebase habis — klik untuk memilih mode"
       >
-        <ShieldAlert size={12} className="text-rose-300" />
-        <span className="hidden xl:inline font-medium">Kuota Habis</span>
-      </button>
+        <ShieldAlert size={14} className="shrink-0 text-rose-300" />
+      </SyncBadgeButton>
     );
   }
 
   if (guard.isCacheOnly) {
+    const label = hasUnsynced ? "Cache (Ada perubahan lokal)" : "Cache Saja (0 Firebase)";
     return (
-      <button
-        type="button"
-        onClick={() => openQuotaGuardModal({ source: "Header Status" })}
-        className="flex items-center gap-1.5 rounded-full border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 text-xs text-sky-200 transition-all hover:bg-sky-500/25 sm:px-2.5 sm:py-1 cursor-pointer"
-        title={
-          hasUnsynced
-            ? "Mode Cache Saja (0 operasi Firebase · ada perubahan lokal belum tersinkron)"
-            : "Mode Cache Saja aktif (0 operasi Firebase)"
-        }
+      <SyncBadgeButton
+        className="border-sky-400/35 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25"
+        tooltip={label}
+        title={label}
       >
-        <HardDrive size={12} className="text-sky-300" />
-        <span className="hidden xl:inline font-medium">
-          {hasUnsynced ? "Cache (Lokal)" : "Cache Saja"}
-        </span>
-      </button>
+        <HardDrive size={14} className="shrink-0 text-sky-300" />
+      </SyncBadgeButton>
     );
   }
 
   if (guard.isBillingAllowed) {
     return (
-      <button
-        type="button"
-        onClick={() => openQuotaGuardModal({ source: "Header Status" })}
-        className="flex items-center gap-1.5 rounded-full border border-rose-400/40 bg-rose-500/15 px-2 py-0.5 text-xs text-rose-200 transition-all hover:bg-rose-500/25 sm:px-2.5 sm:py-1 cursor-pointer"
+      <SyncBadgeButton
+        className="border-rose-400/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
+        tooltip="Blaze Berbayar aktif hari ini"
         title="Blaze Berbayar aktif untuk hari ini — klik untuk menghentikan"
       >
-        <CreditCard size={12} className="text-rose-300" />
-        <span className="hidden xl:inline font-medium">Blaze Berbayar</span>
-      </button>
+        <CreditCard size={14} className="shrink-0 text-rose-300" />
+      </SyncBadgeButton>
     );
   }
 
   const normalized = status.toLowerCase();
-  
+
   if (normalized.startsWith("loading") || normalized.includes("saving") || normalized.includes("syncing")) {
     return (
-      <button
-        type="button"
-        onClick={() => openQuotaGuardModal({ source: "Header Status" })}
-        className="flex items-center gap-1.5 rounded-full border border-amber-500/20 bg-amber-500/10 px-2 py-0.5 text-xs text-amber-200 shadow-[0_0_10px_rgba(245,158,11,0.05)] transition-all hover:border-amber-400/40 sm:px-2.5 sm:py-1 cursor-pointer"
+      <SyncBadgeButton
+        className="border-amber-500/25 bg-amber-500/10 text-amber-200 hover:border-amber-400/45"
+        tooltip="Syncing..."
         title={status}
       >
-        <Loader2 size={12} className="animate-spin text-amber-400" />
-        <span className="hidden xl:inline font-medium">Syncing...</span>
-      </button>
+        <Loader2 size={14} className="shrink-0 animate-spin text-amber-400" />
+      </SyncBadgeButton>
     );
   }
 
   if (normalized.includes("failed") || normalized.includes("unavailable") || normalized.includes("error")) {
     return (
-      <button
-        type="button"
-        onClick={() => openQuotaGuardModal({ source: "Header Status" })}
-        className="flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-xs text-rose-200 shadow-[0_0_15px_rgba(239,68,68,0.15)] transition-all hover:bg-rose-500/20 sm:px-2.5 sm:py-1 animate-pulse cursor-pointer"
+      <SyncBadgeButton
+        className="border-rose-500/35 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 animate-pulse"
+        tooltip="Sync Error"
         title={status}
       >
-        <CloudAlert size={12} className="text-rose-400" />
-        <span className="hidden xl:inline font-medium">Sync Error</span>
-      </button>
+        <CloudAlert size={14} className="shrink-0 text-rose-400" />
+      </SyncBadgeButton>
     );
   }
 
   if (normalized.includes("sign in") || normalized.includes("local")) {
     return (
-      <button
-        type="button"
-        onClick={() => openQuotaGuardModal({ source: "Header Status" })}
-        className="flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-800/40 px-2 py-0.5 text-xs text-zinc-400 transition-all hover:border-zinc-500 sm:px-2.5 sm:py-1 cursor-pointer"
+      <SyncBadgeButton
+        className="border-zinc-700 bg-zinc-800/40 text-zinc-400 hover:border-zinc-500"
+        tooltip="Local Mode"
         title={status}
       >
-        <CloudOff size={12} className="text-zinc-500" />
-        <span className="hidden xl:inline font-medium">Local Mode</span>
-      </button>
+        <CloudOff size={14} className="shrink-0 text-zinc-500" />
+      </SyncBadgeButton>
     );
   }
 
   // Synced state
   return (
-    <button
-      type="button"
-      onClick={() => openQuotaGuardModal({ source: "Header Status" })}
-      className="flex items-center gap-1.5 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-xs text-emerald-200 shadow-[0_0_12px_rgba(16,185,129,0.1)] transition-all hover:border-emerald-400/40 sm:px-2.5 sm:py-1 cursor-pointer"
+    <SyncBadgeButton
+      className="border-emerald-500/25 bg-emerald-500/10 text-emerald-200 hover:border-emerald-400/45"
+      tooltip="Saved to Cloud"
       title={`${status} — klik untuk kontrol mode Firebase`}
     >
-      <span className="relative flex h-1.5 w-1.5 shrink-0">
-        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-        <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-500"></span>
-      </span>
-      <Cloud size={12} className="text-emerald-400" />
-      <span className="hidden xl:inline font-medium">Saved to Cloud</span>
-    </button>
+      <Cloud size={14} className="shrink-0 text-emerald-400" />
+      <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-emerald-400" />
+    </SyncBadgeButton>
   );
 }
 
@@ -157,10 +173,10 @@ function renderSyncBadgeMobile(status: string, guard: QuotaGuardStatus) {
       <button
         type="button"
         onClick={() => openQuotaGuardModal({ source: "Header Status" })}
-        className="flex items-center justify-center rounded-full border border-rose-500/40 bg-rose-500/15 p-1.5 text-rose-200 animate-pulse cursor-pointer"
+        className={`${MOBILE_SYNC_BADGE_BASE} border-rose-500/40 bg-rose-500/15 text-rose-200 animate-pulse`}
         title="Kuota gratis Firebase habis"
       >
-        <ShieldAlert size={12} className="text-rose-300" />
+        <ShieldAlert size={14} className="text-rose-300" />
       </button>
     );
   }
@@ -170,10 +186,10 @@ function renderSyncBadgeMobile(status: string, guard: QuotaGuardStatus) {
       <button
         type="button"
         onClick={() => openQuotaGuardModal({ source: "Header Status" })}
-        className="flex items-center justify-center rounded-full border border-sky-400/35 bg-sky-500/15 p-1.5 text-sky-200 cursor-pointer"
+        className={`${MOBILE_SYNC_BADGE_BASE} border-sky-400/35 bg-sky-500/15 text-sky-200`}
         title="Mode Cache Saja (0 Firebase)"
       >
-        <HardDrive size={12} className="text-sky-300" />
+        <HardDrive size={14} className="text-sky-300" />
       </button>
     );
   }
@@ -183,25 +199,25 @@ function renderSyncBadgeMobile(status: string, guard: QuotaGuardStatus) {
       <button
         type="button"
         onClick={() => openQuotaGuardModal({ source: "Header Status" })}
-        className="flex items-center justify-center rounded-full border border-rose-400/40 bg-rose-500/15 p-1.5 text-rose-200 cursor-pointer"
+        className={`${MOBILE_SYNC_BADGE_BASE} border-rose-400/40 bg-rose-500/15 text-rose-200`}
         title="Blaze Berbayar aktif hari ini"
       >
-        <CreditCard size={12} className="text-rose-300" />
+        <CreditCard size={14} className="text-rose-300" />
       </button>
     );
   }
 
   const normalized = status.toLowerCase();
-  
+
   if (normalized.startsWith("loading") || normalized.includes("saving") || normalized.includes("syncing")) {
     return (
       <button
         type="button"
         onClick={() => openQuotaGuardModal({ source: "Header Status" })}
-        className="flex items-center justify-center rounded-full border border-amber-500/20 bg-amber-500/10 p-1.5 text-amber-200 shadow-[0_0_10px_rgba(245,158,11,0.05)] transition-all cursor-pointer"
+        className={`${MOBILE_SYNC_BADGE_BASE} border-amber-500/25 bg-amber-500/10 text-amber-200`}
         title={status}
       >
-        <Loader2 size={12} className="animate-spin text-amber-400" />
+        <Loader2 size={14} className="animate-spin text-amber-400" />
       </button>
     );
   }
@@ -211,10 +227,10 @@ function renderSyncBadgeMobile(status: string, guard: QuotaGuardStatus) {
       <button
         type="button"
         onClick={() => openQuotaGuardModal({ source: "Header Status" })}
-        className="flex items-center justify-center rounded-full border border-rose-500/30 bg-rose-500/10 p-1.5 text-rose-200 shadow-[0_0_15px_rgba(239,68,68,0.15)] transition-all animate-pulse cursor-pointer"
+        className={`${MOBILE_SYNC_BADGE_BASE} border-rose-500/35 bg-rose-500/10 text-rose-200 animate-pulse`}
         title={status}
       >
-        <CloudAlert size={12} className="text-rose-400" />
+        <CloudAlert size={14} className="text-rose-400" />
       </button>
     );
   }
@@ -224,10 +240,10 @@ function renderSyncBadgeMobile(status: string, guard: QuotaGuardStatus) {
       <button
         type="button"
         onClick={() => openQuotaGuardModal({ source: "Header Status" })}
-        className="flex items-center justify-center rounded-full border border-zinc-700 bg-zinc-800/40 p-1.5 text-zinc-400 transition-all cursor-pointer"
+        className={`${MOBILE_SYNC_BADGE_BASE} border-zinc-700 bg-zinc-800/40 text-zinc-400`}
         title={status}
       >
-        <CloudOff size={12} className="text-zinc-500" />
+        <CloudOff size={14} className="text-zinc-500" />
       </button>
     );
   }
@@ -237,23 +253,83 @@ function renderSyncBadgeMobile(status: string, guard: QuotaGuardStatus) {
     <button
       type="button"
       onClick={() => openQuotaGuardModal({ source: "Header Status" })}
-      className="flex items-center justify-center rounded-full border border-emerald-500/20 bg-emerald-500/10 p-1.5 text-emerald-200 shadow-[0_0_12px_rgba(16,185,129,0.1)] transition-all cursor-pointer"
+      className={`${MOBILE_SYNC_BADGE_BASE} border-emerald-500/25 bg-emerald-500/10 text-emerald-200`}
       title={status}
     >
-      <Cloud size={12} className="text-emerald-400" />
+      <Cloud size={14} className="text-emerald-400" />
     </button>
   );
 }
 
 export function AppLayout({ children }: { children: React.ReactNode }) {
-  const { user, loading, syncStatus, hasUnsyncedLocalChanges, privacyMode, togglePrivacyMode, theme, toggleTheme } = usePortfolioContext();
+  const {
+    user,
+    loading,
+    syncStatus,
+    hasUnsyncedLocalChanges,
+    privacyMode,
+    togglePrivacyMode,
+    displayCurrency,
+    toggleDisplayCurrency,
+    usdIdrRate,
+    theme,
+  } = usePortfolioContext();
   const guard = useFirebaseQuotaGuard();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [isAccountMenuOpen, setIsAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const pathname = usePathname();
+
+  useEffect(() => {
+    if (!isAccountMenuOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(event.target as Node)) {
+        setIsAccountMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setIsAccountMenuOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isAccountMenuOpen]);
   const isPublicSimulator = pathname === "/simulator" || pathname?.startsWith("/simulator/");
   const isPublicShare = pathname?.startsWith("/share/");
   const isPublicVersion = pathname === "/version" || pathname?.startsWith("/version/");
   const isPublicRoute = isPublicSimulator || isPublicShare || isPublicVersion;
+  const themeFirePhase = getThemeFirePhase(theme);
+  const publicFallbackFirePhase: FirePhaseKey =
+    appRelease.codeName === "Dawn" ||
+    appRelease.codeName === "Ember" ||
+    appRelease.codeName === "Horizon" ||
+    appRelease.codeName === "Aura" ||
+    appRelease.codeName === "Aether"
+      ? appRelease.codeName
+      : "Ember";
+  const effectiveFirePhase = themeFirePhase ?? (!user && isPublicRoute ? publicFallbackFirePhase : null);
+  const showGlobalThemeFire = Boolean(effectiveFirePhase);
+
+  const footerFireBackdrop = showGlobalThemeFire && effectiveFirePhase ? (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-x-0 bottom-0 z-0 h-44 w-full overflow-hidden sm:h-52"
+    >
+      <VersionFireCanvas
+        phaseKey={effectiveFirePhase}
+        theme={theme}
+        burstNonce={0}
+        particleCount={150}
+        layout="footer"
+        className="absolute inset-0 h-full w-full opacity-90"
+      />
+    </div>
+  ) : null;
 
   if (loading) {
     return (
@@ -266,15 +342,13 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   if (!user) {
     if (isPublicRoute) {
       return (
-        <main className="flex min-h-screen flex-col text-[var(--foreground)]">
+        <main className="relative flex min-h-screen flex-col overflow-x-clip text-[var(--foreground)]">
           <header className="sticky top-0 z-50 border-b border-white/10 bg-black/25 backdrop-blur-xl">
             <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
               <div className="flex h-16 items-center justify-between">
                 <div className="flex items-center gap-3">
-                  <Link href="/" className="group flex shrink-0 items-center gap-2">
-                    <span className="aegis-brand-text text-xl font-semibold tracking-tight sm:text-2xl">
-                      Aegis
-                    </span>
+                  <Link href="/" className="group flex shrink-0 items-center">
+                    <AegisLogo variant="horizontal" className="h-8 sm:h-9" />
                   </Link>
                   {isPublicSimulator && (
                     <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/20 bg-amber-400/10 px-2.5 py-0.5 text-xs font-medium text-amber-300">
@@ -311,12 +385,14 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                   )}
                   <button
                     type="button"
-                    onClick={toggleTheme}
-                    aria-label={theme === "dark" ? "Aktifkan Light Mode" : "Aktifkan Dark Mode"}
-                    title={theme === "dark" ? "Light Mode" : "Dark Mode"}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-zinc-300 transition hover:border-amber-400/40 hover:text-white"
+                    onClick={toggleDisplayCurrency}
+                    aria-label={`Ubah tampilan mata uang ke ${displayCurrency === "IDR" ? "USD" : "IDR"}`}
+                    title={`Tampilan nominal: ${displayCurrency} (1 USD ≈ Rp ${Math.round(usdIdrRate).toLocaleString("id-ID")}) — klik untuk ganti ke ${displayCurrency === "IDR" ? "USD" : "IDR"}`}
+                    className="inline-flex h-8 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-white/10 bg-white/5 px-2.5 text-xs font-semibold text-amber-200 transition hover:border-amber-400/40 hover:text-white cursor-pointer"
                   >
-                    {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+                    <span className={displayCurrency === "IDR" ? "text-amber-300" : "text-zinc-500"}>Rp</span>
+                    <span className="text-zinc-600">/</span>
+                    <span className={displayCurrency === "USD" ? "text-amber-300" : "text-zinc-500"}>$</span>
                   </button>
                   <Link
                     href="/"
@@ -330,16 +406,17 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
             </div>
           </header>
 
-          <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 sm:px-6 lg:px-8">
+          <div className="relative z-10 mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 sm:px-6 lg:px-8">
             <div className="min-w-0 flex-1 py-5 sm:py-6">
               {children}
             </div>
           </div>
 
-          <footer className="border-t border-white/10 bg-black/20">
+          <footer className="relative z-10 border-t border-white/10 bg-black/20 backdrop-blur-[2px]">
             <div className="mx-auto flex w-full max-w-7xl items-center justify-between px-4 py-4 text-[11px] font-semibold tracking-wider text-zinc-500 sm:px-6 lg:px-8">
-              <Link href="/version" className="transition hover:text-amber-300">
-                Aegis v{appRelease.version} @{appRelease.month} {appRelease.year} - Code name {appRelease.codeName}
+              <Link href="/version" className="inline-flex items-center gap-2 transition hover:text-amber-300">
+                <AegisLogo variant="icon" animated={false} className="h-4 w-4 shrink-0" />
+                <span>Aegis v{appRelease.version} @{appRelease.month} {appRelease.year} - Code name {appRelease.codeName}</span>
               </Link>
               <Link href="/" className="inline-flex items-center gap-1 text-zinc-400 transition hover:text-amber-300">
                 <span>Masuk untuk akses portofolio lengkap</span>
@@ -347,6 +424,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
               </Link>
             </div>
           </footer>
+          {footerFireBackdrop}
         </main>
       );
     }
@@ -361,94 +439,135 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
     { id: "cashflow", href: "/cashflow", Icon: Landmark, label: "Cashflow" },
     { id: "dss", href: "/dss", Icon: Bot, label: "DSS" },
     { id: "simulator", href: "/simulator", Icon: Calculator, label: "Simulator" },
+  ];
+
+  const mobileNavItems = [
+    ...navItems,
     { id: "settings", href: "/settings", Icon: Settings, label: "Settings" },
   ];
 
   const isActive = (href: string) => pathname === href;
 
   return (
-    <main className="flex min-h-screen flex-col text-[var(--foreground)]">
+    <main className="relative flex min-h-screen flex-col overflow-x-clip text-[var(--foreground)]">
       <header className="sticky top-0 z-50 border-b border-white/10 bg-black/25 backdrop-blur-xl">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="flex h-16 justify-between">
-            <div className="flex min-w-0 items-center gap-3 lg:gap-5 xl:gap-8">
-              <Link href="/dashboard" className="group flex shrink-0 items-center gap-2">
-                <span className="aegis-brand-text text-xl font-semibold tracking-tight sm:text-2xl">
-                  Aegis
-                </span>
+          <div className="flex h-16 items-center justify-between gap-3">
+            <div className="flex min-w-0 flex-1 items-center gap-2 xl:gap-4">
+              <Link href="/dashboard" className="group flex shrink-0 items-center">
+                <AegisLogo variant="horizontal" className="h-7 sm:h-8 shrink-0" />
               </Link>
 
-              <nav className="hidden items-center gap-1 lg:flex" aria-label="Primary navigation">
+              <nav
+                className="hidden items-center gap-0.5 lg:flex"
+                aria-label="Primary navigation"
+              >
                 {navItems.map(({ id, href, Icon, label }) => (
                   <Link
                     key={id}
                     href={href}
                     aria-current={isActive(href) ? "page" : undefined}
-                    className={`portfolio-nav-link ${isActive(href) ? "portfolio-nav-active" : ""}`}
+                    className={`portfolio-nav-link shrink-0 ${isActive(href) ? "portfolio-nav-active" : ""}`}
                   >
-                    <Icon size={15} className="hidden xl:block" />
+                    <Icon size={14} className="hidden shrink-0 xl:block" />
                     {label}
                   </Link>
                 ))}
               </nav>
             </div>
 
-            <div className="hidden items-center gap-2.5 lg:flex">
-              <button
-                type="button"
-                onClick={toggleTheme}
-                aria-label={theme === "dark" ? "Aktifkan Light Mode" : "Aktifkan Dark Mode"}
-                title={theme === "dark" ? "Ganti ke Light Mode" : "Ganti ke Dark Mode"}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-zinc-400 transition hover:border-amber-500/30 hover:text-white"
-              >
-                {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
-              </button>
+            <div className="hidden shrink-0 items-center gap-1.5 xl:gap-2 lg:flex">
               <button
                 type="button"
                 onClick={togglePrivacyMode}
                 aria-pressed={privacyMode}
                 aria-label={privacyMode ? "Tampilkan nilai portfolio" : "Sembunyikan nilai portfolio"}
                 title={privacyMode ? "Tampilkan nilai portfolio" : "Sembunyikan nilai portfolio"}
-                className={`inline-flex h-9 w-9 items-center justify-center rounded-lg border transition ${
-                  privacyMode
-                    ? "border-amber-400/40 bg-amber-400/10 text-amber-100"
-                    : "border-white/10 bg-white/5 text-zinc-400 hover:border-amber-500/30 hover:text-white"
-                }`}
+                className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition cursor-pointer ${privacyMode
+                  ? "border-amber-400/40 bg-amber-400/10 text-amber-100"
+                  : "border-white/10 bg-white/5 text-zinc-400 hover:border-amber-500/30 hover:text-white"
+                  }`}
               >
-                {privacyMode ? <EyeOff size={16} /> : <Eye size={16} />}
+                {privacyMode ? <EyeOff size={15} /> : <Eye size={15} />}
               </button>
               {renderSyncBadge(syncStatus, guard, hasUnsyncedLocalChanges)}
-              <button
-                className="inline-flex max-w-[12rem] items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-sm font-medium text-zinc-300 transition hover:border-amber-500/30 hover:text-white"
-                onClick={() => signOut(firebaseAuth)}
-                title={user.email ?? "Sign out"}
-              >
-                <span className="truncate">{user.displayName ?? user.email ?? "User"}</span>
-                <LogOut size={14} className="shrink-0 text-zinc-500" />
-              </button>
+
+              <div ref={accountMenuRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsAccountMenuOpen((prev) => !prev)}
+                  aria-expanded={isAccountMenuOpen}
+                  aria-haspopup="menu"
+                  title={user.email ?? "Menu Akun"}
+                  className={`inline-flex h-9 max-w-[10.5rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium transition cursor-pointer ${isAccountMenuOpen || isActive("/settings")
+                    ? "border-amber-400/45 bg-amber-400/12 text-amber-100"
+                    : "border-white/10 bg-white/5 text-zinc-300 hover:border-amber-500/35 hover:text-white"
+                    }`}
+                >
+                  <span className="truncate">{user.displayName ?? user.email ?? "User"}</span>
+                  <ChevronDown
+                    size={14}
+                    className={`shrink-0 text-zinc-400 transition-transform ${isAccountMenuOpen ? "rotate-180" : ""
+                      }`}
+                  />
+                </button>
+
+                {isAccountMenuOpen ? (
+                  <div
+                    role="menu"
+                    aria-label="Menu akun"
+                    className="aegis-theme-popover absolute right-0 top-full z-[70] mt-2 w-56 rounded-xl border p-1.5 shadow-2xl"
+                  >
+                    <div className="border-b border-white/10 px-2.5 py-2">
+                      <p className="truncate text-xs font-semibold text-white">
+                        {user.displayName ?? "Aegis user"}
+                      </p>
+                      {user.email ? (
+                        <p className="truncate text-[11px] text-zinc-400">{user.email}</p>
+                      ) : null}
+                    </div>
+                    <div className="mt-1 space-y-0.5">
+                      <Link
+                        href="/settings"
+                        role="menuitem"
+                        onClick={() => setIsAccountMenuOpen(false)}
+                        className={`flex h-9 w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs font-medium leading-none transition cursor-pointer ${isActive("/settings")
+                          ? "bg-amber-400/15 text-amber-200"
+                          : "text-zinc-300 hover:bg-white/5 hover:text-white"
+                          }`}
+                      >
+                        <Settings size={14} className="shrink-0" />
+                        <span>Settings</span>
+                      </Link>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setIsAccountMenuOpen(false);
+                          void signOut(firebaseAuth);
+                        }}
+                        className="flex h-9 w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs font-medium leading-none text-zinc-300 transition hover:bg-white/5 hover:text-white cursor-pointer"
+                      >
+                        <LogOut size={14} className="shrink-0" />
+                        <span>Log Out</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
             </div>
 
-            <div className="flex items-center gap-2 lg:hidden">
-              <button
-                type="button"
-                onClick={toggleTheme}
-                aria-label={theme === "dark" ? "Aktifkan Light Mode" : "Aktifkan Dark Mode"}
-                title={theme === "dark" ? "Light Mode" : "Dark Mode"}
-                className="rounded-lg p-2 text-zinc-400 transition hover:bg-white/5 hover:text-white"
-              >
-                {theme === "dark" ? <Sun size={19} /> : <Moon size={19} />}
-              </button>
+            <div className="flex items-center gap-1.5 lg:hidden">
               <button
                 type="button"
                 onClick={togglePrivacyMode}
                 aria-pressed={privacyMode}
                 aria-label={privacyMode ? "Tampilkan nilai portfolio" : "Sembunyikan nilai portfolio"}
                 title={privacyMode ? "Tampilkan nilai portfolio" : "Sembunyikan nilai portfolio"}
-                className={`rounded-lg p-2 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/50 ${
-                  privacyMode ? "bg-amber-400/10 text-amber-100" : "text-zinc-400 hover:bg-white/5 hover:text-white"
-                }`}
+                className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/50 cursor-pointer ${privacyMode ? "bg-amber-400/10 text-amber-100" : "text-zinc-400 hover:bg-white/5 hover:text-white"
+                  }`}
               >
-                {privacyMode ? <EyeOff size={20} /> : <Eye size={20} />}
+                {privacyMode ? <EyeOff size={17} /> : <Eye size={17} />}
               </button>
               {renderSyncBadgeMobile(syncStatus, guard)}
               <button
@@ -456,9 +575,9 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                 onClick={() => setIsMenuOpen((current) => !current)}
                 aria-expanded={isMenuOpen}
                 aria-label="Toggle navigation menu"
-                className="rounded-lg p-2 text-zinc-400 transition hover:bg-white/5 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/50"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-white/5 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/50 cursor-pointer"
               >
-                {isMenuOpen ? <X size={24} /> : <Menu size={24} />}
+                {isMenuOpen ? <X size={20} /> : <Menu size={20} />}
               </button>
             </div>
           </div>
@@ -467,7 +586,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
         {isMenuOpen ? (
           <div className="aegis-mobile-menu border-t border-white/10 bg-black/50 backdrop-blur-xl lg:hidden">
             <div className="space-y-1 px-2 pb-3 pt-2">
-              {navItems.map(({ id, href, Icon, label }) => (
+              {mobileNavItems.map(({ id, href, Icon, label }) => (
                 <Link
                   key={id}
                   href={href}
@@ -480,11 +599,17 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
               ))}
             </div>
 
-            <div className="border-t border-white/10 px-4 pb-3 pt-3">
-              <div className="font-medium text-zinc-200">{user.displayName ?? "Aegis user"}</div>
-              <div className="text-sm text-zinc-500">{user.email}</div>
-              <button className="mt-3 w-full rounded-lg px-3 py-2 text-start text-zinc-400 transition hover:bg-white/5 hover:text-white" onClick={() => signOut(firebaseAuth)}>
-                Log Out
+            <div className="border-t border-white/10 px-2 pb-3 pt-3">
+              <div className="px-3">
+                <div className="font-medium text-zinc-200">{user.displayName ?? "Aegis user"}</div>
+                <div className="text-sm text-zinc-500">{user.email}</div>
+              </div>
+              <button
+                type="button"
+                className="portfolio-mobile-link mt-2 cursor-pointer"
+                onClick={() => signOut(firebaseAuth)}
+              >
+                <LogOut size={17} /> Log Out
               </button>
             </div>
           </div>
@@ -496,15 +621,14 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
         guard.isBillingAllowed ||
         (!guard.isBlocked && guard.config.enabled && guard.highestUsagePercent >= 80)) ? (
         <div
-          className={`border-b px-4 py-2 text-xs ${
-            guard.isDecisionRequired
-              ? "border-rose-500/30 bg-rose-500/10 text-rose-100"
-              : guard.isBillingAllowed
-                ? "border-amber-500/35 bg-rose-500/10 text-amber-100"
-                : guard.isCacheOnly
-                  ? "border-sky-400/25 bg-sky-500/10 text-sky-100"
-                  : "border-amber-400/25 bg-amber-500/10 text-amber-100"
-          }`}
+          className={`border-b px-4 py-2 text-xs ${guard.isDecisionRequired
+            ? "border-rose-500/30 bg-rose-500/10 text-rose-100"
+            : guard.isBillingAllowed
+              ? "border-amber-500/35 bg-rose-500/10 text-amber-100"
+              : guard.isCacheOnly
+                ? "border-sky-400/25 bg-sky-500/10 text-sky-100"
+                : "border-amber-400/25 bg-amber-500/10 text-amber-100"
+            }`}
         >
           <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -550,18 +674,20 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
         </div>
       ) : null}
 
-      <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 sm:px-6 lg:px-8">
+      <div className="relative z-10 mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 sm:px-6 lg:px-8">
         <div className="min-w-0 flex-1 py-5 sm:py-6">
           {children}
         </div>
       </div>
-      <footer className="border-t border-white/10 bg-black/20">
+      <footer className="relative z-10 border-t border-white/10 bg-black/20 backdrop-blur-[2px]">
         <div className="mx-auto flex w-full max-w-7xl items-center justify-center px-4 py-4 text-center text-[11px] font-semibold uppercase tracking-[0.16em] text-zinc-500 sm:px-6 lg:px-8">
-          <Link href="/version" className="transition hover:text-amber-300">
-            Aegis v{appRelease.version} @{appRelease.month} {appRelease.year} - Code name {appRelease.codeName}
+          <Link href="/version" className="inline-flex items-center gap-2 transition hover:text-amber-300">
+            <AegisLogo variant="icon" animated={false} className="h-4 w-4 shrink-0" />
+            <span>Aegis v{appRelease.version} @{appRelease.month} {appRelease.year} - Code name {appRelease.codeName}</span>
           </Link>
         </div>
       </footer>
+      {footerFireBackdrop}
     </main>
   );
 }

@@ -1,4 +1,5 @@
 import Papa from "papaparse";
+import { isUnlockedTheme, type AppTheme } from "@/lib/themes";
 
 export const CSV_METADATA_COLUMNS = [
   "active",
@@ -321,7 +322,7 @@ export type PortfolioData = {
     currency: "IDR";
   };
   settings: {
-    theme?: "dark" | "light";
+    theme?: AppTheme;
     priceServices: {
       alphaVantageApiKey: string;
       finnhubApiKey: string;
@@ -493,12 +494,55 @@ export const emptyPortfolio = (): PortfolioData => ({
   },
 });
 
-export const formatCurrency = (value: number) =>
-  new Intl.NumberFormat("id-ID", {
+export type DisplayCurrency = "IDR" | "USD";
+export const DEFAULT_USD_IDR_RATE = 16_500;
+
+export const formatCurrency = (
+  value: number,
+  currency: DisplayCurrency = "IDR",
+  usdIdrRate = DEFAULT_USD_IDR_RATE,
+) => {
+  const safeVal = Number.isFinite(value) ? value : 0;
+  if (currency === "USD") {
+    const rate = Number.isFinite(usdIdrRate) && usdIdrRate > 0 ? usdIdrRate : DEFAULT_USD_IDR_RATE;
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency: "USD",
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(safeVal / rate);
+  }
+  return new Intl.NumberFormat("id-ID", {
     style: "currency",
     currency: "IDR",
     maximumFractionDigits: 0,
-  }).format(Number.isFinite(value) ? value : 0);
+  }).format(safeVal);
+};
+
+export function formatCompactCurrency(
+  value: number,
+  currency: DisplayCurrency = "IDR",
+  usdIdrRate = DEFAULT_USD_IDR_RATE,
+): string {
+  const safeVal = Number.isFinite(value) ? value : 0;
+  if (currency === "USD") {
+    const rate = Number.isFinite(usdIdrRate) && usdIdrRate > 0 ? usdIdrRate : DEFAULT_USD_IDR_RATE;
+    const usd = safeVal / rate;
+    const abs = Math.abs(usd);
+    const sign = usd < 0 ? "-" : "";
+    if (abs >= 1_000_000_000) return `${sign}$${(abs / 1_000_000_000).toFixed(2)}B`;
+    if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
+    if (abs >= 1_000) return `${sign}$${(abs / 1_000).toFixed(2)}K`;
+    return formatCurrency(safeVal, "USD", rate);
+  }
+
+  const abs = Math.abs(safeVal);
+  const sign = safeVal < 0 ? "-" : "";
+  if (abs >= 1_000_000_000_000) return `${sign}Rp ${(abs / 1_000_000_000_000).toFixed(2).replace(".", ",")} T`;
+  if (abs >= 1_000_000_000) return `${sign}Rp ${(abs / 1_000_000_000).toFixed(2).replace(".", ",")} M`;
+  if (abs >= 1_000_000) return `${sign}Rp ${(abs / 1_000_000).toFixed(2).replace(".", ",")} Jt`;
+  return formatCurrency(safeVal, "IDR");
+}
 
 export const formatNumber = (value: number) =>
   new Intl.NumberFormat("id-ID", { maximumFractionDigits: 0 }).format(
@@ -659,7 +703,7 @@ export function normalizePortfolioData(data: PortfolioData): PortfolioData {
     settings: {
       ...defaults.settings,
       ...(data.settings ?? {}),
-      theme: data.settings?.theme === "light" || data.settings?.theme === "dark" ? data.settings.theme : undefined,
+      theme: isUnlockedTheme(data.settings?.theme) ? data.settings.theme : undefined,
       priceServices: {
         ...defaults.settings.priceServices,
         ...(data.settings?.priceServices ?? {}),

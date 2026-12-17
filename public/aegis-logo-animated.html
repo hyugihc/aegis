@@ -1,0 +1,299 @@
+<!-- Tempel langsung di dalam <header> atau <nav> website Anda -->
+<a href="/" class="aegis-logo-link" aria-label="AEGIS Home">
+  <svg
+    class="aegis-logo"
+    viewBox="0 0 650 220"
+    xmlns="http://www.w3.org/2000/svg"
+    role="img"
+    aria-label="AEGIS Logo"
+  >
+    <defs>
+      <!-- Gradasi 3D Facet Huruf A Perak -->
+      <linearGradient id="aegis-metal-bright" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#FFFFFF" />
+        <stop offset="100%" stop-color="#E6ECF5" />
+      </linearGradient>
+      <linearGradient id="aegis-metal-shade" x1="0%" y1="0%" x2="0%" y2="100%">
+        <stop offset="0%" stop-color="#DCE3EE" />
+        <stop offset="100%" stop-color="#B4C0D2" />
+      </linearGradient>
+
+      <!-- Gradasi Api Terang (Bibir Api Kuning-Oranye) -->
+      <linearGradient id="aegis-flame-bright" x1="0%" y1="100%" x2="0%" y2="0%">
+        <stop offset="0%" stop-color="#F55B00" />
+        <stop offset="52%" stop-color="#FF9E1B" />
+        <stop offset="100%" stop-color="#FFE566">
+          <animate attributeName="stop-color" values="#FFE566;#FFF099;#FFD038;#FFE566" dur="1.7s" repeatCount="indefinite" />
+        </stop>
+      </linearGradient>
+
+      <!-- Gradasi Api Utama -->
+      <linearGradient id="aegis-flame-main" x1="0%" y1="100%" x2="0%" y2="0%">
+        <stop offset="0%" stop-color="#D94800">
+          <animate attributeName="stop-color" values="#D94800;#F25C05;#C73800;#D94800" dur="1.9s" repeatCount="indefinite" />
+        </stop>
+        <stop offset="52%" stop-color="#FF8800">
+          <animate attributeName="stop-color" values="#FF8800;#FFA600;#FF7300;#FF8800" dur="1.9s" repeatCount="indefinite" />
+        </stop>
+        <stop offset="100%" stop-color="#FFD038">
+          <animate attributeName="stop-color" values="#FFD038;#FFE875;#FFB71B;#FFD038" dur="1.9s" repeatCount="indefinite" />
+        </stop>
+      </linearGradient>
+
+      <!-- Gradasi Api Sisi Dalam -->
+      <linearGradient id="aegis-flame-deep" x1="0%" y1="100%" x2="0%" y2="0%">
+        <stop offset="0%" stop-color="#A82A00" />
+        <stop offset="60%" stop-color="#E65100" />
+        <stop offset="100%" stop-color="#FF9100" />
+      </linearGradient>
+
+      <!-- Gradasi Teks AEGIS yang Disinari Api -->
+      <linearGradient id="aegis-text-grad" x1="0%" y1="50%" x2="100%" y2="50%">
+        <stop offset="0%" stop-color="#FFF2A6">
+          <animate attributeName="stop-color" values="#FFF2A6;#FFE066;#FFFFFF;#FFD24D;#FFF2A6" dur="3s" repeatCount="indefinite" />
+        </stop>
+        <stop offset="35%" stop-color="#FFD154">
+          <animate attributeName="stop-color" values="#FFD154;#FF9D1C;#FFE382;#FFB62E;#FFD154" dur="3s" repeatCount="indefinite" />
+        </stop>
+        <stop offset="70%" stop-color="#FF9814">
+          <animate attributeName="stop-color" values="#FF9814;#FF6A00;#FFBE3B;#FF8000;#FF9814" dur="3s" repeatCount="indefinite" />
+        </stop>
+        <stop offset="100%" stop-color="#E06D00">
+          <animate attributeName="stop-color" values="#E06D00;#FF5100;#FF9914;#CC5500;#E06D00" dur="3s" repeatCount="indefinite" />
+        </stop>
+      </linearGradient>
+
+      <!-- Kilau Cahaya Api Menyapu Teks dari Kiri ke Kanan -->
+      <linearGradient id="aegis-text-sheen" x1="-50%" y1="50%" x2="0%" y2="50%">
+        <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0" />
+        <stop offset="50%" stop-color="#FFF4BA" stop-opacity="0.6" />
+        <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+        <animate attributeName="x1" values="-50%;120%" dur="2.8s" repeatCount="indefinite" />
+        <animate attributeName="x2" values="0%;170%" dur="2.8s" repeatCount="indefinite" />
+      </linearGradient>
+
+      <!-- ClipPath Wordmark AEGIS (Proporsi akurat sesuai logo asli) -->
+      <clipPath id="aegis-wordmark-clip">
+        <!-- A: kaki lebar & palang chevron V menghadap bawah -->
+        <path
+          fill-rule="evenodd"
+          d="M244,152 L283.5,68 L301.5,68 L341,152 L319.5,152 L312,134 L292.5,143.5 L273,134 L265.5,152 Z M292.5,92 L279.5,120.5 L292.5,127.5 L305.5,120.5 Z"
+        />
+        <!-- E -->
+        <path d="M349,68 L423,68 L415,86 L369,86 L369,101 L410,101 L403,118 L369,118 L369,134 L415,134 L423,152 L349,152 Z" />
+        <!-- G -->
+        <path d="M472,68 L508,68 L499,86 L472,86 C454,86 445,95 445,110 C445,125 454,134 472,134 L489,134 L489,118 L467,118 L474,101 L509,101 L509,152 L470,152 C440,152 425,136 425,110 C425,84 440,68 472,68 Z" />
+        <!-- I -->
+        <path d="M525,68 L545,68 L545,152 L525,152 Z" />
+        <!-- S -->
+        <path d="M586,68 L633,68 L624,86 L588,86 C580,86 577,89 577,93.5 C577,98 580,101 588,101 L608,101 C625,101 635,110 635,126 C635,142 624,152 606,152 L558,152 L567,134 L605,134 C613,134 616,131 616,126.5 C616,122 613,119 605,119 L585,119 C568,119 558,110 558,94 C558,78 569,68 586,68 Z" />
+      </clipPath>
+    </defs>
+
+    <!-- ==================== EMBLEM A + API ==================== -->
+    <g class="aegis-emblem">
+      <!-- Api Belakang Tinggi (Stepped Shoulder Spire) -->
+      <g class="flame flame-tall-l">
+        <polygon points="104,15 97,32 81,48 80,88 88,53 98,35" fill="url(#aegis-flame-main)" />
+        <polygon points="104,15 104,44 95,63 80,88 88,53 98,35" fill="url(#aegis-flame-deep)" opacity="0.72" />
+      </g>
+      <g class="flame flame-tall-r">
+        <polygon points="126,15 133,32 149,48 150,88 142,53 132,35" fill="url(#aegis-flame-main)" />
+        <polygon points="126,15 126,44 135,63 150,88 142,53 132,35" fill="url(#aegis-flame-deep)" opacity="0.72" />
+      </g>
+
+      <!-- Api Tengah Lebar Berlekuk S -->
+      <g class="flame flame-mid-l">
+        <polygon points="66,46 61,60 51,78 44,94 52,116 61,105 58,86 67,68 73,58" fill="url(#aegis-flame-bright)" />
+        <polygon points="66,46 73,58 67,78 78,99 66,118 52,116 58,86 67,68" fill="url(#aegis-flame-deep)" opacity="0.78" />
+      </g>
+      <g class="flame flame-mid-r">
+        <polygon points="164,46 169,60 179,78 186,94 178,116 169,105 172,86 163,68 157,58" fill="url(#aegis-flame-bright)" />
+        <polygon points="164,46 157,58 163,78 152,99 164,118 178,116 172,86 163,68" fill="url(#aegis-flame-deep)" opacity="0.78" />
+      </g>
+
+      <!-- Serpihan Api Atas Luar -->
+      <g class="flame flame-shard-l">
+        <polygon points="44,52 46,66 41,72 35,73" fill="url(#aegis-flame-bright)" />
+        <polygon points="41,72 46,66 37,86 35,73" fill="url(#aegis-flame-deep)" opacity="0.85" />
+      </g>
+      <g class="flame flame-shard-r">
+        <polygon points="186,52 184,66 189,72 195,73" fill="url(#aegis-flame-bright)" />
+        <polygon points="189,72 184,66 193,86 195,73" fill="url(#aegis-flame-deep)" opacity="0.85" />
+      </g>
+
+      <!-- Sayap Api Luar Bawah -->
+      <g class="flame flame-wing-l">
+        <polygon points="22,96 35,118 36,140 46,149 42,156 30,143 31,122" fill="url(#aegis-flame-main)" />
+        <polygon points="22,96 31,122 30,143 42,156 27,144 27,114" fill="url(#aegis-flame-deep)" opacity="0.85" />
+      </g>
+      <g class="flame flame-wing-r">
+        <polygon points="208,96 195,118 194,140 184,149 188,156 200,143 199,122" fill="url(#aegis-flame-main)" />
+        <polygon points="208,96 199,122 200,143 188,156 203,144 203,114" fill="url(#aegis-flame-deep)" opacity="0.85" />
+      </g>
+
+      <!-- Huruf A Perak 3D Faceted -->
+      <g class="aegis-letter-a">
+        <polygon points="115,48 46,181 59,181 115,69" fill="url(#aegis-metal-bright)" />
+        <polygon points="115,69 59,181 72,181 115,89" fill="url(#aegis-metal-shade)" />
+        <polygon points="115,48 184,181 171,181 115,69" fill="url(#aegis-metal-bright)" />
+        <polygon points="115,69 171,181 158,181 115,89" fill="url(#aegis-metal-shade)" />
+        <!-- Palang Chevron V Tengah -->
+        <polygon points="100,121 115,131 115,143 91,128" fill="url(#aegis-metal-bright)" />
+        <polygon points="130,121 115,131 115,143 139,128" fill="url(#aegis-metal-shade)" />
+        <polygon points="91,128 115,143 115,158 87,140" fill="url(#aegis-metal-shade)" />
+        <polygon points="139,128 115,143 115,158 143,140" fill="url(#aegis-metal-bright)" />
+      </g>
+
+      <!-- Pita Api Depan Menyilang Kaki A -->
+      <g class="flame flame-wrap-l">
+        <polygon points="44,102 56,122 58,133 105,162 109,206 101,166 51,135" fill="url(#aegis-flame-bright)" />
+        <polygon points="44,102 45,138 97,171 109,206 101,166 51,135" fill="url(#aegis-flame-deep)" />
+      </g>
+      <g class="flame flame-wrap-r">
+        <polygon points="186,102 174,122 172,133 125,162 121,206 129,166 179,135" fill="url(#aegis-flame-bright)" />
+        <polygon points="186,102 185,138 133,171 121,206 129,166 179,135" fill="url(#aegis-flame-deep)" />
+      </g>
+
+      <!-- Serpihan Api Bawah -->
+      <polygon class="flame flame-bot-l" points="75,180 86,177 95,196 81,187" fill="url(#aegis-flame-main)" />
+      <polygon class="flame flame-bot-r" points="155,180 144,177 135,196 149,187" fill="url(#aegis-flame-main)" />
+
+      <!-- Efek Bara Api (Embers) -->
+      <g class="aegis-embers">
+        <circle class="ember e1" cx="76" cy="54" r="2.2" />
+        <circle class="ember e2" cx="152" cy="50" r="2.4" />
+        <circle class="ember e3" cx="102" cy="34" r="1.8" />
+        <circle class="ember e4" cx="128" cy="30" r="2" />
+        <circle class="ember e5" cx="46" cy="84" r="1.9" />
+        <circle class="ember e6" cx="184" cy="88" r="2.1" />
+        <circle class="ember e7" cx="62" cy="108" r="1.6" />
+        <circle class="ember e8" cx="168" cy="104" r="1.8" />
+        <polygon class="ember e9" points="90,46 92.5,41 95,46 92.5,50" />
+        <polygon class="ember e10" points="138,44 140.5,39 143,44 140.5,48" />
+        <circle class="ember e11" cx="115" cy="40" r="1.5" />
+        <circle class="ember e12" cx="34" cy="116" r="1.7" />
+        <circle class="ember e13" cx="196" cy="118" r="1.6" />
+      </g>
+    </g>
+
+    <!-- ==================== WORDMARK AEGIS ==================== -->
+    <g class="aegis-wordmark" clip-path="url(#aegis-wordmark-clip)">
+      <rect x="240" y="64" width="405" height="92" fill="url(#aegis-text-grad)" />
+      <rect x="240" y="64" width="405" height="92" fill="url(#aegis-text-sheen)" />
+    </g>
+  </svg>
+</a>
+
+<style>
+  /* Hapus blok body ini saat dipasang ke navbar website Anda */
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: grid;
+    place-items: center;
+    background: #0e1015;
+  }
+
+  .aegis-logo-link {
+    display: inline-flex;
+    align-items: center;
+    text-decoration: none;
+    line-height: 0;
+  }
+
+  .aegis-logo {
+    height: 96px; /* Sesuaikan tinggi logo di navbar, misal 44px - 56px */
+    width: auto;
+    overflow: visible;
+    display: block;
+  }
+
+  /* ===== ANIMASI API ===== */
+  .aegis-logo .flame {
+    transform-box: fill-box;
+    transform-origin: bottom center;
+  }
+
+  .aegis-logo .flame-tall-l { animation: aegisFlickerTall 1.5s ease-in-out infinite alternate; }
+  .aegis-logo .flame-tall-r { animation: aegisFlickerTall 1.35s ease-in-out infinite alternate-reverse; }
+  .aegis-logo .flame-mid-l  { animation: aegisFlickerMid 1.25s ease-in-out infinite alternate; }
+  .aegis-logo .flame-mid-r  { animation: aegisFlickerMid 1.4s ease-in-out infinite alternate-reverse; }
+
+  .aegis-logo .flame-shard-l,
+  .aegis-logo .flame-wing-l { animation: aegisFlickerOuter 1.1s ease-in-out infinite alternate; }
+  .aegis-logo .flame-shard-r,
+  .aegis-logo .flame-wing-r { animation: aegisFlickerOuter 1.2s ease-in-out infinite alternate-reverse; }
+
+  .aegis-logo .flame-wrap-l,
+  .aegis-logo .flame-wrap-r {
+    transform-origin: center bottom;
+    animation: aegisWrapPulse 1.8s ease-in-out infinite alternate;
+  }
+
+  .aegis-logo .flame-bot-l,
+  .aegis-logo .flame-bot-r { animation: aegisFlickerOuter 1.6s ease-in-out infinite alternate; }
+
+  /* ===== ANIMASI BARA API ===== */
+  .aegis-logo .ember {
+    fill: #ffd859;
+    opacity: 0;
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: aegisEmberRise 2.2s ease-out infinite;
+  }
+
+  .aegis-logo .e1  { animation-delay: 0.0s; animation-duration: 2.1s; --dx: -10px; --dy: -38px; fill: #ffe57f; }
+  .aegis-logo .e2  { animation-delay: 0.4s; animation-duration: 2.3s; --dx: 12px;  --dy: -42px; fill: #ffab2e; }
+  .aegis-logo .e3  { animation-delay: 0.8s; animation-duration: 1.9s; --dx: -6px;  --dy: -34px; fill: #fff2a8; }
+  .aegis-logo .e4  { animation-delay: 1.2s; animation-duration: 2.0s; --dx: 7px;   --dy: -36px; fill: #ff9100; }
+  .aegis-logo .e5  { animation-delay: 0.2s; animation-duration: 2.5s; --dx: -14px; --dy: -40px; fill: #ff7700; }
+  .aegis-logo .e6  { animation-delay: 1.0s; animation-duration: 2.4s; --dx: 15px;  --dy: -44px; fill: #ffc133; }
+  .aegis-logo .e7  { animation-delay: 1.5s; animation-duration: 2.6s; --dx: -8px;  --dy: -48px; fill: #ff6200; }
+  .aegis-logo .e8  { animation-delay: 0.6s; animation-duration: 2.2s; --dx: 9px;   --dy: -46px; fill: #ffd24d; }
+  .aegis-logo .e9  { animation-delay: 0.3s; animation-duration: 2.0s; --dx: -5px;  --dy: -35px; fill: #fff099; }
+  .aegis-logo .e10 { animation-delay: 1.1s; animation-duration: 2.1s; --dx: 6px;   --dy: -38px; fill: #ff9e1b; }
+  .aegis-logo .e11 { animation-delay: 1.7s; animation-duration: 1.8s; --dx: 2px;   --dy: -32px; fill: #ffffff; }
+  .aegis-logo .e12 { animation-delay: 0.9s; animation-duration: 2.7s; --dx: -12px; --dy: -36px; fill: #ff8400; }
+  .aegis-logo .e13 { animation-delay: 1.4s; animation-duration: 2.5s; --dx: 11px;  --dy: -38px; fill: #ffae2b; }
+
+  @keyframes aegisFlickerTall {
+    0%   { transform: scaleY(0.95) skewX(-2deg) translateY(1px); }
+    50%  { transform: scaleY(1.06) skewX(2deg) translateY(-2px); }
+    100% { transform: scaleY(0.98) skewX(-1deg) translateY(0); }
+  }
+
+  @keyframes aegisFlickerMid {
+    0%   { transform: scale(0.97, 0.94) rotate(-2deg) translateY(1.5px); }
+    50%  { transform: scale(1.04, 1.07) rotate(2deg) translateY(-2.5px); }
+    100% { transform: scale(0.99, 0.96) rotate(-1deg) translateY(0); }
+  }
+
+  @keyframes aegisFlickerOuter {
+    0%   { transform: translateY(1.5px) scaleY(0.92); opacity: 0.85; }
+    50%  { transform: translateY(-3px) scaleY(1.08); opacity: 1; }
+    100% { transform: translateY(0) scaleY(0.96); opacity: 0.9; }
+  }
+
+  @keyframes aegisWrapPulse {
+    0%   { filter: brightness(0.96); transform: scale(0.995); }
+    100% { filter: brightness(1.12); transform: scale(1.015); }
+  }
+
+  @keyframes aegisEmberRise {
+    0%   { transform: translate(0, 0) scale(0.6); opacity: 0; }
+    18%  { opacity: 1; }
+    70%  { opacity: 0.85; }
+    100% { transform: translate(var(--dx, 0px), var(--dy, -36px)) scale(0.15); opacity: 0; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .aegis-logo .flame,
+    .aegis-logo .ember {
+      animation: none;
+    }
+    .aegis-logo .ember {
+      opacity: 0;
+    }
+  }
+</style>

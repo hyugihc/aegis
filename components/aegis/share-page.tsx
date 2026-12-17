@@ -21,7 +21,9 @@ import {
 } from "@/lib/firebase-quota-guard";
 import { useFirebaseQuotaGuard } from "@/lib/use-firebase-quota-guard";
 import { recordFirestoreUsage } from "@/lib/firebase-usage-tracker";
-import { formatCurrency, type PortfolioData } from "@/lib/portfolio";
+import { type PortfolioData } from "@/lib/portfolio";
+import { AegisLogo } from "@/components/aegis/aegis-logo";
+import { usePortfolioContext } from "@/context/portfolio-context";
 import { buildPublicSharePayload, type PublicSharePayload } from "@/lib/share-payload";
 
 function tokenValue() {
@@ -367,6 +369,7 @@ export function ShareManagerPage({
 }
 
 export function SharedPortfolioView({ token }: { token: string }) {
+  const { formatDisplayCurrency } = usePortfolioContext();
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [share, setShare] = useState<PublicSharePayload | null>(null);
@@ -432,6 +435,7 @@ export function SharedPortfolioView({ token }: { token: string }) {
       <div className="mx-auto max-w-6xl space-y-6">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
           <div>
+            <AegisLogo variant="horizontal" animated={false} className="mb-2 h-8" />
             <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/25 bg-amber-400/10 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300">
               <ShieldCheck size={12} /> Read-Only Shared View
             </div>
@@ -455,7 +459,7 @@ export function SharedPortfolioView({ token }: { token: string }) {
             <p className="mt-3 text-2xl font-semibold text-amber-100">
               {share.hideValues || share.totalValue === null || share.totalValue === undefined
                 ? "Hidden (Mode %)"
-                : formatCurrency(share.totalValue)}
+                : formatDisplayCurrency(share.totalValue)}
             </p>
           </Card>
           <Card className="p-5">
@@ -488,7 +492,7 @@ export function SharedPortfolioView({ token }: { token: string }) {
                     <span className="text-zinc-400 tabular-nums">
                       {item.percentage}%
                       {!share.hideValues && typeof item.value === "number"
-                        ? ` • ${formatCurrency(item.value)}`
+                        ? ` • ${formatDisplayCurrency(item.value)}`
                         : ""}
                     </span>
                   </div>
@@ -513,7 +517,7 @@ export function SharedPortfolioView({ token }: { token: string }) {
                     <span className="text-zinc-400 tabular-nums">
                       {item.percentage}%
                       {!share.hideValues && typeof item.value === "number"
-                        ? ` • ${formatCurrency(item.value)}`
+                        ? ` • ${formatDisplayCurrency(item.value)}`
                         : ""}
                     </span>
                   </div>
@@ -556,7 +560,7 @@ export function SharedPortfolioView({ token }: { token: string }) {
                     <td className="px-3 py-3 text-right tabular-nums text-zinc-300">{row.percentage}%</td>
                     {!share.hideValues ? (
                       <td className="px-5 py-3 text-right tabular-nums text-amber-100">
-                        {typeof row.value === "number" ? formatCurrency(row.value) : "-"}
+                        {typeof row.value === "number" ? formatDisplayCurrency(row.value) : "-"}
                       </td>
                     ) : null}
                   </tr>

@@ -25,6 +25,7 @@ import {
   markQuotaExhaustedFromFirestoreError,
 } from "@/lib/firebase-quota-guard";
 import { isFirestoreQuotaError, recordFirestoreUsage } from "@/lib/firebase-usage-tracker";
+import { isUnlockedTheme } from "@/lib/themes";
 import type {
   AutoPortfolioAsset,
   AutoPortfolioConnection,
@@ -482,7 +483,7 @@ function applyProfileSnapshotToData(data: PortfolioData, profile: DocumentData) 
 
   data.settings = {
     ...data.settings,
-    theme: settings.theme === "light" || settings.theme === "dark" ? settings.theme : undefined,
+    theme: isUnlockedTheme(settings.theme) ? settings.theme : undefined,
     priceServices: {
       ...data.settings.priceServices,
       alphaVantageApiKey: String(priceServices.alphaVantageApiKey ?? data.settings.priceServices.alphaVantageApiKey),

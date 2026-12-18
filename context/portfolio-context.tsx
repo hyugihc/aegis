@@ -11,16 +11,21 @@ import {
 import { FirebaseQuotaGuardModal } from "@/components/aegis/firebase-quota-guard-modal";
 import {
   DEFAULT_USD_IDR_RATE,
+  autoSnapshotNoteForFrequency,
   buildSnapshotFromHoldings,
   formatCompactCurrency,
   formatCurrency,
   formatNumber,
+  getMissingAutoSnapshotDates,
+  normalizeAutoSnapshotFrequency,
+  stepAutoSnapshotDate,
+  type AutoSnapshotFrequency,
   type DisplayCurrency,
   type PortfolioData,
   type Snapshot,
 } from "@/lib/portfolio";
 import { fetchHistoricalPrices } from "@/components/aegis/client-utils";
-import { isUnlockedTheme, UNLOCKED_THEMES, type AppTheme } from "@/lib/themes";
+import { DEFAULT_THEME, isUnlockedTheme, UNLOCKED_THEMES, type AppTheme } from "@/lib/themes";
 
 type PortfolioContextType = {
   data: PortfolioData;
@@ -48,9 +53,10 @@ type PortfolioContextType = {
   toggleTheme: () => void;
 };
 
-type WeeklySnapshotPrompt = {
+type AutoSnapshotPrompt = {
   key: string;
   dates: string[];
+  frequency: Exclude<AutoSnapshotFrequency, "disabled">;
 };
 
 const PRIVACY_STORAGE_KEY = "aegis:privacy-mode";
@@ -79,9 +85,9 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
         // Ignore storage error
       }
     }
-    return "dark";
+    return DEFAULT_THEME;
   });
-  const [weeklySnapshotPrompt, setWeeklySnapshotPrompt] = useState<WeeklySnapshotPrompt | null>(null);
+  const [weeklySnapshotPrompt, setWeeklySnapshotPrompt] = useState<AutoSnapshotPrompt | null>(null);
   const [weeklySnapshotStatus, setWeeklySnapshotStatus] = useState("");
   const [isWeeklySnapshotRunning, setIsWeeklySnapshotRunning] = useState(false);
   const weeklyEnsureKeyRef = useRef("");
@@ -205,7 +211,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
 
   function toggleTheme() {
     const idx = UNLOCKED_THEMES.indexOf(theme);
-    const nextTheme = UNLOCKED_THEMES[(idx + 1) % UNLOCKED_THEMES.length] ?? "dark";
+    const nextTheme = UNLOCKED_THEMES[(idx + 1) % UNLOCKED_THEMES.length] ?? DEFAULT_THEME;
     setTheme(nextTheme);
   }
 
@@ -275,30 +281,44 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!user || loading || syncStatus.startsWith("Loading") || syncStatus.startsWith("Sign in")) return;
+    const frequency = normalizeAutoSnapshotFrequency(data.settings.autoSnapshotFrequency);
+    if (frequency === "disabled") {
+      if (weeklySnapshotPrompt) {
+        const timer = window.setTimeout(() => {
+          setWeeklySnapshotPrompt(null);
+          setWeeklySnapshotStatus("");
+        }, 0);
+        return () => window.clearTimeout(timer);
+      }
+      return;
+    }
+
     const latestDate = data.snapshots.map((snapshot) => snapshot.date).sort().at(-1) ?? "";
     const latestAutoSync = data.autoPortfolio.assets.map((asset) => asset.syncedAt).sort().at(-1) ?? "";
-    const key = `${user.uid}:${latestDate}:${latestAutoSync}:${data.holdings.length}:${data.snapshots.length}`;
+    const key = `${user.uid}:${frequency}:${latestDate}:${latestAutoSync}:${data.holdings.length}:${data.snapshots.length}`;
     if (weeklyEnsureKeyRef.current === key || activeTaskKeyRef.current === key || weeklySnapshotPrompt?.key === key) return;
 
-    const dates = missingWeeklySnapshotDates(data);
+    const dates = getMissingAutoSnapshotDates(data, frequency);
     if (dates.length === 0) {
       weeklyEnsureKeyRef.current = key;
       return;
     }
 
     const timer = window.setTimeout(() => {
-      setWeeklySnapshotPrompt({ key, dates });
+      setWeeklySnapshotPrompt({ key, dates, frequency });
       setWeeklySnapshotStatus("");
     }, 0);
 
     return () => window.clearTimeout(timer);
-  }, [data, loading, setData, syncStatus, user, weeklySnapshotPrompt?.key]);
+  }, [data, loading, setData, syncStatus, user, weeklySnapshotPrompt]);
 
-  async function ensureWeeklySnapshotsWithHistoricalPrices(prompt: WeeklySnapshotPrompt) {
+  async function ensureWeeklySnapshotsWithHistoricalPrices(prompt: AutoSnapshotPrompt) {
     if (!user || activeTaskKeyRef.current === prompt.key) return;
     activeTaskKeyRef.current = prompt.key;
     setIsWeeklySnapshotRunning(true);
-    setWeeklySnapshotStatus("Membuat snapshot weekly...");
+    const frequencyLabel =
+      prompt.frequency === "weekly" ? "weekly" : prompt.frequency === "biweekly" ? "2 weekly" : "monthly";
+    setWeeklySnapshotStatus(`Membuat snapshot ${frequencyLabel}...`);
 
     try {
       const sortedSnapshots = [...data.snapshots].sort((a, b) => a.date.localeCompare(b.date));
@@ -308,10 +328,11 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
       const existingDates = new Set(sortedSnapshots.map((snapshot) => snapshot.date));
       const generated: Snapshot[] = [];
       let baseSnapshot = latestWithLines;
-      let nextDate = addDaysIso(latestWithLines.date, 7);
-      let iterations = 0;
+      let stepIndex = 1;
+      let nextDate = stepAutoSnapshotDate(latestWithLines.date, stepIndex, prompt.frequency);
+      const today = todayIso();
 
-      while (nextDate <= todayIso() && iterations < 104) {
+      while (nextDate <= today && stepIndex <= 104) {
         const existing = sortedSnapshots.find((snapshot) => snapshot.date === nextDate) ?? generated.find((snapshot) => snapshot.date === nextDate);
         if (existing) {
           baseSnapshot = existing;
@@ -321,7 +342,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
           const snapshot = buildSnapshotFromHoldings(
             data,
             nextDate,
-            "auto weekly snapshot",
+            autoSnapshotNoteForFrequency(prompt.frequency),
             baseSnapshot,
             historicalPrices.prices ?? {},
           );
@@ -332,8 +353,8 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        nextDate = addDaysIso(nextDate, 7);
-        iterations += 1;
+        stepIndex += 1;
+        nextDate = stepAutoSnapshotDate(latestWithLines.date, stepIndex, prompt.frequency);
       }
 
       if (user.uid === userIdRef.current) {
@@ -359,23 +380,31 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
-  function postponeWeeklySnapshots(prompt: WeeklySnapshotPrompt) {
+  function postponeWeeklySnapshots(prompt: AutoSnapshotPrompt) {
     weeklyEnsureKeyRef.current = prompt.key;
     setWeeklySnapshotPrompt(null);
     setWeeklySnapshotStatus("");
   }
 
+  const promptCopy = weeklySnapshotPrompt
+    ? weeklySnapshotPrompt.frequency === "weekly"
+      ? { eyebrow: "Auto weekly snapshot", unit: "minggu", label: "weekly" }
+      : weeklySnapshotPrompt.frequency === "biweekly"
+        ? { eyebrow: "Auto 2-weekly snapshot", unit: "periode 2-mingguan", label: "2 weekly" }
+        : { eyebrow: "Auto monthly snapshot", unit: "bulan", label: "monthly" }
+    : null;
+
   return (
     <PortfolioContext.Provider value={{ data, setData, syncStatus, hasUnsyncedLocalChanges, retrySyncNow, user, loading, privacyMode, setPrivacyMode, togglePrivacyMode, maskSensitiveText, formatSensitiveCurrency, formatDisplayCurrency, formatSensitiveCompactCurrency, formatSensitiveNumber, displayCurrency, setDisplayCurrency, toggleDisplayCurrency, usdIdrRate, setUsdIdrRate, theme, setTheme, toggleTheme }}>
       {children}
       <FirebaseQuotaGuardModal />
-      {weeklySnapshotPrompt ? (
+      {weeklySnapshotPrompt && promptCopy ? (
         <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 px-4 backdrop-blur-sm">
           <div className="w-full max-w-md rounded-lg border border-white/10 bg-zinc-950 p-5 shadow-2xl">
-            <p className="text-xs font-semibold uppercase tracking-wider text-amber-300">Auto weekly snapshot</p>
-            <h2 className="mt-2 text-xl font-semibold text-white">Isi minggu snapshot yang kosong?</h2>
+            <p className="text-xs font-semibold uppercase tracking-wider text-amber-300">{promptCopy.eyebrow}</p>
+            <h2 className="mt-2 text-xl font-semibold text-white">Isi periode snapshot yang kosong?</h2>
             <p className="mt-3 text-sm leading-6 text-zinc-400">
-              Aegis menemukan {weeklySnapshotPrompt.dates.length} minggu kosong sejak snapshot terakhir. Aplikasi dapat membuat snapshot weekly otomatis memakai harga historis untuk melengkapi riwayat.
+              Aegis menemukan {weeklySnapshotPrompt.dates.length} {promptCopy.unit} kosong sejak snapshot terakhir. Aplikasi dapat membuat snapshot {promptCopy.label} otomatis memakai harga historis untuk melengkapi riwayat.
             </p>
             <div className="mt-4 rounded-md border border-white/10 bg-white/[0.03] px-3 py-2 text-xs text-zinc-400">
               <span className="text-zinc-300">Periode:</span> {weeklySnapshotPrompt.dates[0]} sampai {weeklySnapshotPrompt.dates.at(-1)}
@@ -408,31 +437,6 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
 
 function todayIso() {
   return new Date().toISOString().slice(0, 10);
-}
-
-function missingWeeklySnapshotDates(data: PortfolioData) {
-  const sortedSnapshots = [...data.snapshots].sort((a, b) => a.date.localeCompare(b.date));
-  const latestWithLines = [...sortedSnapshots].reverse().find((snapshot) => snapshot.lines.length > 0);
-  if (!latestWithLines) return [];
-
-  const existingDates = new Set(sortedSnapshots.map((snapshot) => snapshot.date));
-  const dates: string[] = [];
-  let nextDate = addDaysIso(latestWithLines.date, 7);
-  let iterations = 0;
-
-  while (nextDate <= todayIso() && iterations < 104) {
-    if (!existingDates.has(nextDate)) dates.push(nextDate);
-    nextDate = addDaysIso(nextDate, 7);
-    iterations += 1;
-  }
-
-  return dates;
-}
-
-function addDaysIso(iso: string, days: number) {
-  const date = new Date(`${iso}T00:00:00Z`);
-  date.setUTCDate(date.getUTCDate() + days);
-  return date.toISOString().slice(0, 10);
 }
 
 export function usePortfolioContext() {

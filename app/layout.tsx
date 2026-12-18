@@ -27,12 +27,12 @@ try {
   if (t === "light") {
     root.classList.add("light", "theme-light");
     root.setAttribute("data-theme", "light");
-  } else if (t === "ember" || t === "dawn") {
+  } else if (t === "dark" || t === "ember" || t === "dawn") {
     root.classList.add("dark", "theme-" + t);
     root.setAttribute("data-theme", t);
   } else {
-    root.classList.add("dark", "theme-dark");
-    root.setAttribute("data-theme", "dark");
+    root.classList.add("dark", "theme-ember");
+    root.setAttribute("data-theme", "ember");
   }
 } catch (e) {}
 `;
@@ -43,7 +43,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" suppressHydrationWarning className={`${geistSans.variable} ${geistMono.variable} h-full antialiased dark`}>
+    <html lang="en" suppressHydrationWarning data-theme="ember" className={`${geistSans.variable} ${geistMono.variable} h-full antialiased dark theme-ember`}>
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>

@@ -1674,7 +1674,7 @@ async function createMcpBackupWithPortfolio(
         coinMarketCapApiKey: "",
         twelveDataApiKey: "",
       },
-      ai: { ...portfolio.settings.ai, apiKey: "" },
+      ai: { ...portfolio.settings.ai, apiKey: "", apiKeys: { gemini: "", claude: "", openai: "" } },
       mcp: { enabled: portfolio.settings.mcp?.enabled ?? true, apiKey: "" },
     },
   };

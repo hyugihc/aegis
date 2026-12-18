@@ -38,7 +38,15 @@ import type {
   PortfolioData,
   Snapshot,
 } from "@/lib/portfolio";
-import { emptyPortfolio, getHoldingLabels, normalizePortfolioData, normalizeSimulatorSettings } from "@/lib/portfolio";
+import {
+  emptyPortfolio,
+  getHoldingLabels,
+  normalizeAutoSnapshotFrequency,
+  normalizeDssNewsSettings,
+  normalizePortfolioData,
+  normalizeQuickNotes,
+  normalizeSimulatorSettings,
+} from "@/lib/portfolio";
 import { getSecureCredentials, saveSecureCredentials } from "@/lib/firebase-functions";
 
 export type PortfolioSyncDomain =
@@ -436,7 +444,12 @@ async function resolveProfileCredentials(data: PortfolioData, userId: string) {
     ps.coinGeckoApiKey === "[SECURE]" ||
     ps.coinMarketCapApiKey === "[SECURE]" ||
     ps.twelveDataApiKey === "[SECURE]";
-  const hasSecureAiCred = data.settings.ai.apiKey === "[SECURE]";
+  const aiCreds = data.settings.ai;
+  const hasSecureAiCred =
+    aiCreds.apiKey === "[SECURE]" ||
+    aiCreds.apiKeys?.gemini === "[SECURE]" ||
+    aiCreds.apiKeys?.claude === "[SECURE]" ||
+    aiCreds.apiKeys?.openai === "[SECURE]";
 
   if (hasSecurePriceCreds || hasSecureAiCred) {
     try {
@@ -452,8 +465,22 @@ async function resolveProfileCredentials(data: PortfolioData, userId: string) {
         if (secure.coinMarketCapApiKey) ps.coinMarketCapApiKey = secure.coinMarketCapApiKey;
         if (secure.twelveDataApiKey) ps.twelveDataApiKey = secure.twelveDataApiKey;
       }
-      if (aiSecure?.apiKey) {
-        data.settings.ai.apiKey = aiSecure.apiKey;
+      if (aiSecure) {
+        const nextKeys = {
+          gemini: aiSecure.geminiApiKey ?? (aiCreds.provider === "gemini" ? aiSecure.apiKey : "") ?? "",
+          claude: aiSecure.claudeApiKey ?? (aiCreds.provider === "claude" ? aiSecure.apiKey : "") ?? "",
+          openai: aiSecure.openaiApiKey ?? (aiCreds.provider === "openai" ? aiSecure.apiKey : "") ?? "",
+        };
+        aiCreds.apiKeys = {
+          gemini: nextKeys.gemini || (aiCreds.apiKeys?.gemini && aiCreds.apiKeys.gemini !== "[SECURE]" ? aiCreds.apiKeys.gemini : ""),
+          claude: nextKeys.claude || (aiCreds.apiKeys?.claude && aiCreds.apiKeys.claude !== "[SECURE]" ? aiCreds.apiKeys.claude : ""),
+          openai: nextKeys.openai || (aiCreds.apiKeys?.openai && aiCreds.apiKeys.openai !== "[SECURE]" ? aiCreds.apiKeys.openai : ""),
+        };
+        if (aiCreds.provider !== "disabled") {
+          aiCreds.apiKey = aiCreds.apiKeys[aiCreds.provider] || aiSecure.apiKey || "";
+        } else if (aiSecure.apiKey) {
+          aiCreds.apiKey = aiSecure.apiKey;
+        }
       }
     } catch (error) {
       console.warn("Secure credentials unavailable:", error instanceof Error ? error.message : error);
@@ -464,8 +491,14 @@ async function resolveProfileCredentials(data: PortfolioData, userId: string) {
   if (Object.values(loadedPriceCreds).some((val) => val && val !== "[SECURE]")) {
     lastSavedPriceCreds.set(userId, JSON.stringify(loadedPriceCreds));
   }
-  if (data.settings.ai.apiKey && data.settings.ai.apiKey !== "[SECURE]") {
-    lastSavedAiCreds.set(userId, data.settings.ai.apiKey);
+  const aiPayloadCheck = {
+    apiKey: aiCreds.apiKey && aiCreds.apiKey !== "[SECURE]" ? aiCreds.apiKey : "",
+    geminiApiKey: aiCreds.apiKeys?.gemini && aiCreds.apiKeys.gemini !== "[SECURE]" ? aiCreds.apiKeys.gemini : "",
+    claudeApiKey: aiCreds.apiKeys?.claude && aiCreds.apiKeys.claude !== "[SECURE]" ? aiCreds.apiKeys.claude : "",
+    openaiApiKey: aiCreds.apiKeys?.openai && aiCreds.apiKeys.openai !== "[SECURE]" ? aiCreds.apiKeys.openai : "",
+  };
+  if (Object.values(aiPayloadCheck).some(Boolean)) {
+    lastSavedAiCreds.set(userId, JSON.stringify(aiPayloadCheck));
   }
 }
 
@@ -497,22 +530,43 @@ function applyProfileSnapshotToData(data: PortfolioData, profile: DocumentData) 
         : data.settings.priceServices.marketTileSymbols,
     },
     weeklyReminderEnabled: Boolean(settings.weeklyReminderEnabled ?? data.settings.weeklyReminderEnabled),
-    ai: {
-      ...data.settings.ai,
-      enabled: Boolean(ai.enabled ?? data.settings.ai.enabled),
-      provider: ["gemini", "claude", "openai", "disabled"].includes(String(ai.provider))
+    autoSnapshotFrequency: normalizeAutoSnapshotFrequency(settings.autoSnapshotFrequency ?? data.settings.autoSnapshotFrequency),
+    ai: (() => {
+      const provider = ["gemini", "claude", "openai", "disabled"].includes(String(ai.provider))
         ? ai.provider
-        : data.settings.ai.provider,
-      apiKey: String(ai.apiKey ?? data.settings.ai.apiKey),
-      model: String(ai.model ?? data.settings.ai.model),
-      promptTemplate: String(ai.promptTemplate ?? data.settings.ai.promptTemplate),
-    },
+        : data.settings.ai.provider;
+      const legacyKey = String(ai.apiKey ?? data.settings.ai.apiKey);
+      const legacyModel = String(ai.model ?? data.settings.ai.model);
+      const rawKeys = (ai.apiKeys && typeof ai.apiKeys === "object" ? ai.apiKeys : {}) as Record<string, unknown>;
+      const rawModels = (ai.models && typeof ai.models === "object" ? ai.models : {}) as Record<string, unknown>;
+      const apiKeys = {
+        gemini: String(rawKeys.gemini ?? (provider === "gemini" ? legacyKey : data.settings.ai.apiKeys?.gemini ?? "")),
+        claude: String(rawKeys.claude ?? (provider === "claude" ? legacyKey : data.settings.ai.apiKeys?.claude ?? "")),
+        openai: String(rawKeys.openai ?? (provider === "openai" ? legacyKey : data.settings.ai.apiKeys?.openai ?? "")),
+      };
+      const models = {
+        gemini: String(rawModels.gemini || (provider === "gemini" && legacyModel ? legacyModel : data.settings.ai.models?.gemini || "gemini-3.8-flash")),
+        claude: String(rawModels.claude || (provider === "claude" && legacyModel ? legacyModel : data.settings.ai.models?.claude || "claude-sonnet-5-5")),
+        openai: String(rawModels.openai || (provider === "openai" && legacyModel ? legacyModel : data.settings.ai.models?.openai || "gpt-5")),
+      };
+      return {
+        ...data.settings.ai,
+        enabled: Boolean(ai.enabled ?? data.settings.ai.enabled),
+        provider,
+        apiKey: provider !== "disabled" ? (apiKeys[provider as "gemini" | "claude" | "openai"] || legacyKey) : legacyKey,
+        model: provider !== "disabled" ? (models[provider as "gemini" | "claude" | "openai"] || legacyModel) : legacyModel,
+        apiKeys,
+        models,
+        promptTemplate: String(ai.promptTemplate ?? data.settings.ai.promptTemplate),
+      };
+    })(),
     dss: {
       ...data.settings.dss,
       targetAllocations: { ...data.settings.dss.targetAllocations, ...(dss.targetAllocations ?? {}) },
       rebalanceThresholds: { ...data.settings.dss.rebalanceThresholds, ...(dss.rebalanceThresholds ?? {}) },
       riskWarningThreshold: Number(dss.riskWarningThreshold ?? data.settings.dss.riskWarningThreshold),
       rebalanceDimension: dss.rebalanceDimension ? String(dss.rebalanceDimension) : data.settings.dss.rebalanceDimension,
+      news: normalizeDssNewsSettings(dss.news ?? data.settings.dss.news),
     },
     holdingLabels: Array.isArray(settings.holdingLabels)
       ? settings.holdingLabels.map((l: Record<string, unknown>) => ({ id: String(l.id), name: String(l.name) }))
@@ -525,6 +579,9 @@ function applyProfileSnapshotToData(data: PortfolioData, profile: DocumentData) 
     holdingsColumnOrder: Array.isArray(settings.holdingsColumnOrder)
       ? settings.holdingsColumnOrder.map(String).map((id: string) => id.trim()).filter(Boolean)
       : data.settings.holdingsColumnOrder,
+    quickNotes: Array.isArray(settings.quickNotes)
+      ? normalizeQuickNotes(settings.quickNotes)
+      : data.settings.quickNotes,
   };
 }
 
@@ -995,6 +1052,11 @@ function prepareProfilePayload(userId: string, normalizedData: PortfolioData) {
     ai: {
       ...normalizedData.settings.ai,
       apiKey: normalizedData.settings.ai.apiKey ? "[SECURE]" : "",
+      apiKeys: {
+        gemini: normalizedData.settings.ai.apiKeys?.gemini ? "[SECURE]" : "",
+        claude: normalizedData.settings.ai.apiKeys?.claude ? "[SECURE]" : "",
+        openai: normalizedData.settings.ai.apiKeys?.openai ? "[SECURE]" : "",
+      },
     },
   };
 
@@ -1009,10 +1071,25 @@ function prepareProfilePayload(userId: string, normalizedData: PortfolioData) {
     });
   }
 
-  const aiApiKey = normalizedData.settings.ai.apiKey;
-  if (aiApiKey && aiApiKey !== "[SECURE]" && lastSavedAiCreds.get(userId) !== aiApiKey) {
-    lastSavedAiCreds.set(userId, aiApiKey);
-    saveSecureCredentials("ai_service", "main", { apiKey: aiApiKey }).catch((err) => {
+  const aiCredPayload: Record<string, string> = {
+    apiKey: normalizedData.settings.ai.apiKey && normalizedData.settings.ai.apiKey !== "[SECURE]"
+      ? normalizedData.settings.ai.apiKey
+      : "",
+    geminiApiKey: normalizedData.settings.ai.apiKeys?.gemini && normalizedData.settings.ai.apiKeys.gemini !== "[SECURE]"
+      ? normalizedData.settings.ai.apiKeys.gemini
+      : "",
+    claudeApiKey: normalizedData.settings.ai.apiKeys?.claude && normalizedData.settings.ai.apiKeys.claude !== "[SECURE]"
+      ? normalizedData.settings.ai.apiKeys.claude
+      : "",
+    openaiApiKey: normalizedData.settings.ai.apiKeys?.openai && normalizedData.settings.ai.apiKeys.openai !== "[SECURE]"
+      ? normalizedData.settings.ai.apiKeys.openai
+      : "",
+  };
+  const hasRealAiCreds = Object.values(aiCredPayload).some(Boolean);
+  const serializedAiCreds = JSON.stringify(aiCredPayload);
+  if (hasRealAiCreds && lastSavedAiCreds.get(userId) !== serializedAiCreds) {
+    lastSavedAiCreds.set(userId, serializedAiCreds);
+    saveSecureCredentials("ai_service", "main", aiCredPayload).catch((err) => {
       lastSavedAiCreds.delete(userId);
       console.warn("Secure AI credentials save skipped:", err instanceof Error ? err.message : err);
     });
@@ -1543,6 +1620,7 @@ function sanitizePortfolioForCloudBackup(data: PortfolioData): PortfolioData {
       ai: {
         ...normalized.settings.ai,
         apiKey: "",
+        apiKeys: { gemini: "", claude: "", openai: "" },
       },
       mcp: {
         enabled: normalized.settings.mcp?.enabled ?? true,

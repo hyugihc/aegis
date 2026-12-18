@@ -2,9 +2,11 @@
 
 import { SetStateAction, useState } from "react";
 import type React from "react";
+import Link from "next/link";
 import {
   AlertCircle,
   Archive,
+  ArrowRight,
   Bell,
   Brain,
   Check,
@@ -25,10 +27,17 @@ import {
   Settings,
   Share2,
   Shield,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
-import { formInputClass } from "@/components/aegis/constants";
+import { formInputClass, formSelectClass } from "@/components/aegis/constants";
+import {
+  AI_PROVIDERS,
+  getDefaultModelForProvider,
+  getModelsForProvider,
+  isAiProviderId,
+} from "@/lib/ai-models";
 import { ShareManagerPage } from "@/components/aegis/share-page";
 import { MasterDataPage } from "@/components/aegis/master-data-page";
 import { BackupRestorePanel } from "@/components/aegis/backup-restore-panel";
@@ -42,6 +51,8 @@ import {
   DEFAULT_METALS_DEV_API_KEY,
   DEFAULT_COINGECKO_API_KEY,
   DEFAULT_COINMARKETCAP_API_KEY,
+  normalizeAutoSnapshotFrequency,
+  type AutoSnapshotFrequency,
   type PortfolioData,
 } from "@/lib/portfolio";
 import { AEGIS_MCP_TOOLS } from "@/lib/mcp/tool-definitions";
@@ -124,6 +135,67 @@ export function SettingsPage({
   const maskValue = (value: string) => (value === "[SECURE]" ? "••••••••••••••••" : value);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [showMcpKey, setShowMcpKey] = useState(false);
+  const [showAiKey, setShowAiKey] = useState(false);
+  const [customAiModelMode, setCustomAiModelMode] = useState(false);
+  const [aiLiveModels, setAiLiveModels] = useState<Record<string, Array<{ id: string; label: string }>>>({});
+  const [aiTestState, setAiTestState] = useState<{
+    loading: boolean;
+    ok?: boolean;
+    message?: string;
+    latencyMs?: number;
+  }>({ loading: false });
+
+  async function testAiConnection() {
+    const provider = data.settings.ai.provider;
+    if (provider === "disabled") {
+      setAiTestState({
+        loading: false,
+        ok: false,
+        message: "Pilih provider Gemini, Claude, atau ChatGPT terlebih dahulu.",
+      });
+      return;
+    }
+
+    setAiTestState({ loading: true });
+    try {
+      const token = await firebaseAuth.currentUser?.getIdToken().catch(() => null);
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (token) headers.Authorization = `Bearer ${token}`;
+
+      const res = await fetch("/api/ai/test", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          provider,
+          model: data.settings.ai.model,
+          apiKey: data.settings.ai.apiKey,
+        }),
+      });
+      const result = (await res.json()) as {
+        ok?: boolean;
+        message?: string;
+        latencyMs?: number;
+        liveModels?: Array<{ id: string; label: string }>;
+      };
+
+      if (Array.isArray(result.liveModels) && result.liveModels.length > 0) {
+        setAiLiveModels((prev) => ({ ...prev, [provider]: result.liveModels! }));
+      }
+
+      setAiTestState({
+        loading: false,
+        ok: Boolean(result.ok),
+        latencyMs: result.latencyMs,
+        message: result.message || (result.ok ? "API AI bekerja normal." : "Gagal menghubungi API AI."),
+      });
+    } catch (err) {
+      setAiTestState({
+        loading: false,
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal melakukan test koneksi AI.",
+      });
+    }
+  }
 
   function copyToClipboard(text: string, field: string) {
     if (!text) return;
@@ -584,26 +656,82 @@ export function SettingsPage({
               </SectionCard>
 
               <div className="grid gap-4 lg:grid-cols-2">
-                <SectionCard icon={<Bell size={18} />} title="Notifications" eyebrow="Reminder">
-                  <label className="flex items-center justify-between gap-4 rounded-lg border border-white/10 bg-black/20 p-4 text-sm text-zinc-300 cursor-pointer">
-                    <span>
-                      <span className="font-medium text-white">Weekly snapshot reminder</span>
-                      <span className="mt-1 block text-xs text-zinc-500">
-                        Banner backfill aktif saat snapshot terakhir lebih dari 7 hari.
+                <SectionCard icon={<Bell size={18} />} title="Auto Snapshot & Reminder" eyebrow="Automation">
+                  <div className="space-y-3">
+                    <div className="rounded-lg border border-white/10 bg-black/20 p-4 text-sm text-zinc-300">
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                        <div>
+                          <span className="font-medium text-white">Auto snapshot</span>
+                          <span className="mt-1 block text-xs text-zinc-500">
+                            {(() => {
+                              const freq = normalizeAutoSnapshotFrequency(data.settings.autoSnapshotFrequency);
+                              if (freq === "weekly") return "Backfill snapshot otomatis setiap 7 hari memakai harga historis.";
+                              if (freq === "biweekly") return "Backfill snapshot otomatis setiap 14 hari (2 minggu) memakai harga historis. (Default)";
+                              if (freq === "monthly") return "Backfill snapshot otomatis setiap 1 bulan memakai harga historis.";
+                              return "Auto snapshot dinonaktifkan. Buat snapshot secara manual dari halaman Snapshots.";
+                            })()}
+                          </span>
+                        </div>
+                        <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-white/10 bg-black/30 p-1 self-start sm:self-auto">
+                          {(
+                            [
+                              { value: "weekly", label: "Weekly" },
+                              { value: "biweekly", label: "2 Weekly" },
+                              { value: "monthly", label: "Monthly" },
+                              { value: "disabled", label: "Disable" },
+                            ] as const
+                          ).map((option) => {
+                            const currentFreq = normalizeAutoSnapshotFrequency(data.settings.autoSnapshotFrequency);
+                            const isSelected = currentFreq === option.value;
+                            return (
+                              <button
+                                key={option.value}
+                                type="button"
+                                onClick={() =>
+                                  onChange((current) => ({
+                                    ...current,
+                                    settings: {
+                                      ...current.settings,
+                                      autoSnapshotFrequency: option.value satisfies AutoSnapshotFrequency,
+                                    },
+                                  }))
+                                }
+                                aria-pressed={isSelected}
+                                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                                  isSelected
+                                    ? option.value === "disabled"
+                                      ? "bg-zinc-700/70 text-zinc-100 ring-1 ring-white/20 shadow-sm"
+                                      : "bg-amber-400/20 text-amber-200 ring-1 ring-amber-400/45 shadow-sm"
+                                    : "text-zinc-400 hover:text-white"
+                                }`}
+                              >
+                                {option.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                    <label className="flex items-center justify-between gap-4 rounded-lg border border-white/10 bg-black/20 p-4 text-sm text-zinc-300 cursor-pointer">
+                      <span>
+                        <span className="font-medium text-white">Weekly snapshot reminder</span>
+                        <span className="mt-1 block text-xs text-zinc-500">
+                          Banner backfill aktif saat snapshot terakhir lebih dari 7 hari.
+                        </span>
                       </span>
-                    </span>
-                    <input
-                      type="checkbox"
-                      checked={data.settings.weeklyReminderEnabled}
-                      onChange={(event) =>
-                        onChange((current) => ({
-                          ...current,
-                          settings: { ...current.settings, weeklyReminderEnabled: event.target.checked },
-                        }))
-                      }
-                      className="h-4 w-4 accent-amber-500"
-                    />
-                  </label>
+                      <input
+                        type="checkbox"
+                        checked={data.settings.weeklyReminderEnabled}
+                        onChange={(event) =>
+                          onChange((current) => ({
+                            ...current,
+                            settings: { ...current.settings, weeklyReminderEnabled: event.target.checked },
+                          }))
+                        }
+                        className="h-4 w-4 accent-amber-500"
+                      />
+                    </label>
+                  </div>
                 </SectionCard>
                 <SectionCard icon={<Settings size={18} />} title="Profile" eyebrow="Account">
                   <div className="grid gap-3">
@@ -746,104 +874,431 @@ export function SettingsPage({
           ) : null}
 
           {activeTab === "ai" ? (
-            <SectionCard icon={<Brain size={18} />} title="AI Analyst" eyebrow="DSS">
-              <div className="grid gap-4 lg:grid-cols-2">
-                <label className="flex items-center justify-between gap-4 rounded-lg border border-white/10 bg-black/20 p-4 text-sm text-zinc-300">
-                  <span>
-                    <span className="font-medium text-white">Enable AI Analyst</span>
-                    <span className="mt-1 block text-xs text-zinc-500">Dipakai oleh tab AI Analyst di DSS.</span>
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={data.settings.ai.enabled}
-                    onChange={(event) =>
-                      onChange((current) => ({
+            <SectionCard icon={<Brain size={18} />} title="AI Analyst (DSS Quant Lab)" eyebrow="DSS Intelligence">
+              {(() => {
+                const provider = data.settings.ai.provider;
+                const activeProviderConfig = isAiProviderId(provider) ? AI_PROVIDERS[provider] : null;
+                const curatedModels = getModelsForProvider(provider);
+                const liveModels = aiLiveModels[provider] ?? [];
+                const liveIdSet = new Set(liveModels.map((m) => m.id));
+                const remainingCurated = curatedModels.filter((m) => !liveIdSet.has(m.id));
+                const allKnownIds = new Set([...liveModels.map((m) => m.id), ...curatedModels.map((m) => m.id)]);
+                const isKnownModel = allKnownIds.has(data.settings.ai.model);
+                const isCustomSelected = customAiModelMode || (Boolean(data.settings.ai.model) && !isKnownModel && Boolean(activeProviderConfig));
+
+                const switchProvider = (nextProvider: typeof data.settings.ai.provider) => {
+                  setAiTestState({ loading: false });
+                  setCustomAiModelMode(false);
+                  onChange((current) => {
+                    const prevProvider = current.settings.ai.provider;
+                    const updatedKeys = {
+                      ...(current.settings.ai.apiKeys ?? {}),
+                      ...(isAiProviderId(prevProvider) ? { [prevProvider]: current.settings.ai.apiKey } : {}),
+                    };
+                    const updatedModels = {
+                      ...(current.settings.ai.models ?? {}),
+                      ...(isAiProviderId(prevProvider) && current.settings.ai.model
+                        ? { [prevProvider]: current.settings.ai.model }
+                        : {}),
+                    };
+
+                    if (!isAiProviderId(nextProvider)) {
+                      return {
                         ...current,
                         settings: {
                           ...current.settings,
                           ai: {
                             ...current.settings.ai,
-                            enabled: event.target.checked,
-                            provider:
-                              event.target.checked && current.settings.ai.provider === "disabled"
-                                ? "gemini"
-                                : current.settings.ai.provider,
+                            provider: "disabled",
+                            apiKeys: updatedKeys,
+                            models: updatedModels,
                           },
                         },
-                      }))
+                      };
                     }
-                    className="h-4 w-4 accent-amber-500"
-                  />
-                </label>
-                <label className="text-sm text-zinc-400">
-                  Provider
-                  <select
-                    value={data.settings.ai.provider}
-                    onChange={(event) =>
-                      onChange((current) => ({
-                        ...current,
-                        settings: {
-                          ...current.settings,
-                          ai: {
-                            ...current.settings.ai,
-                            provider: event.target.value as typeof current.settings.ai.provider,
-                          },
-                        },
-                      }))
-                    }
-                    className={formInputClass}
-                  >
-                    <option value="disabled">Disabled</option>
-                    <option value="gemini">Gemini</option>
-                    <option value="claude">Claude</option>
-                    <option value="openai">ChatGPT</option>
-                  </select>
-                </label>
-                <label className="text-sm text-zinc-400">
-                  Model
-                  <input
-                    value={data.settings.ai.model}
-                    onChange={(event) =>
-                      onChange((current) => ({
-                        ...current,
-                        settings: { ...current.settings, ai: { ...current.settings.ai, model: event.target.value } },
-                      }))
-                    }
-                    className={formInputClass}
-                    placeholder="gemini-2.0-flash"
-                  />
-                </label>
-                <label className="text-sm text-zinc-400">
-                  API key
-                  <input
-                    type="password"
-                    value={maskValue(data.settings.ai.apiKey)}
-                    onChange={(event) =>
-                      onChange((current) => ({
-                        ...current,
-                        settings: { ...current.settings, ai: { ...current.settings.ai, apiKey: event.target.value } },
-                      }))
-                    }
-                    onFocus={(event) => data.settings.ai.apiKey === "[SECURE]" && event.target.select()}
-                    className={formInputClass}
-                    placeholder="Masukkan API key provider"
-                  />
-                </label>
-              </div>
-              <label className="mt-4 block text-sm text-zinc-400">
-                Prompt template
-                <textarea
-                  value={data.settings.ai.promptTemplate}
-                  onChange={(event) =>
-                    onChange((current) => ({
+
+                    const restoredKey = updatedKeys[nextProvider] ?? "";
+                    const candidateModel = updatedModels[nextProvider] ?? "";
+                    const allowedIds = new Set(getModelsForProvider(nextProvider).map((m) => m.id));
+                    const nextModel =
+                      candidateModel && (allowedIds.has(candidateModel) || candidateModel.length > 0)
+                        ? candidateModel
+                        : getDefaultModelForProvider(nextProvider);
+
+                    return {
                       ...current,
-                      settings: { ...current.settings, ai: { ...current.settings.ai, promptTemplate: event.target.value } },
-                    }))
-                  }
-                  className={formInputClass}
-                  rows={4}
-                />
-              </label>
+                      settings: {
+                        ...current.settings,
+                        ai: {
+                          ...current.settings.ai,
+                          enabled: true,
+                          provider: nextProvider,
+                          apiKey: restoredKey,
+                          model: nextModel,
+                          apiKeys: updatedKeys,
+                          models: { ...updatedModels, [nextProvider]: nextModel },
+                        },
+                      },
+                    };
+                  });
+                };
+
+                return (
+                  <div className="space-y-5">
+                    {/* 3-Provider Quick Switcher Cards */}
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      {(["gemini", "claude", "openai"] as const).map((pid) => {
+                        const cfg = AI_PROVIDERS[pid];
+                        const isSelected = provider === pid;
+                        const savedKey =
+                          pid === provider
+                            ? data.settings.ai.apiKey
+                            : data.settings.ai.apiKeys?.[pid] ?? "";
+                        const hasSavedKey = Boolean(savedKey && savedKey.trim().length > 0);
+                        const savedModel =
+                          pid === provider
+                            ? data.settings.ai.model
+                            : data.settings.ai.models?.[pid] || cfg.defaultModel;
+
+                        return (
+                          <button
+                            key={pid}
+                            type="button"
+                            onClick={() => switchProvider(pid)}
+                            className={`rounded-xl border p-3.5 text-left transition cursor-pointer ${
+                              isSelected
+                                ? "border-amber-400/55 bg-amber-400/12 ring-1 ring-amber-400/35"
+                                : "border-white/10 bg-black/20 hover:border-white/25"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-sm font-semibold text-white">{cfg.name}</span>
+                              {hasSavedKey ? (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                                  <Check size={10} /> Key Tersimpan
+                                </span>
+                              ) : (
+                                <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-zinc-500">
+                                  Kosong
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-1.5 truncate font-mono text-[11px] text-zinc-400">
+                              Model: <span className="text-amber-300">{savedModel}</span>
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="grid gap-4 lg:grid-cols-2">
+                      <label className="flex items-center justify-between gap-4 rounded-lg border border-white/10 bg-black/20 p-4 text-sm text-zinc-300 cursor-pointer">
+                        <span>
+                          <span className="font-medium text-white">Enable AI Analyst</span>
+                          <span className="mt-1 block text-xs text-zinc-500">
+                            Mengaktifkan AI Quant Lab &amp; pembuatan grafik otomatis di DSS.
+                          </span>
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={data.settings.ai.enabled}
+                          onChange={(event) => {
+                            const checked = event.target.checked;
+                            onChange((current) => {
+                              const nextProvider =
+                                checked && current.settings.ai.provider === "disabled"
+                                  ? "gemini"
+                                  : current.settings.ai.provider;
+                              const nextModel =
+                                checked && current.settings.ai.provider === "disabled"
+                                  ? current.settings.ai.models?.gemini || getDefaultModelForProvider("gemini")
+                                  : current.settings.ai.model;
+                              const nextKey =
+                                checked && current.settings.ai.provider === "disabled"
+                                  ? current.settings.ai.apiKeys?.gemini ?? current.settings.ai.apiKey
+                                  : current.settings.ai.apiKey;
+                              return {
+                                ...current,
+                                settings: {
+                                  ...current.settings,
+                                  ai: {
+                                    ...current.settings.ai,
+                                    enabled: checked,
+                                    provider: nextProvider,
+                                    model: nextModel,
+                                    apiKey: nextKey,
+                                  },
+                                },
+                              };
+                            });
+                          }}
+                          className="h-4 w-4 accent-amber-500"
+                        />
+                      </label>
+
+                      <label className="text-sm text-zinc-400">
+                        Active Provider
+                        <select
+                          value={provider}
+                          onChange={(event) =>
+                            switchProvider(event.target.value as typeof data.settings.ai.provider)
+                          }
+                          className={formSelectClass}
+                        >
+                          <option value="disabled">Disabled</option>
+                          <option value="gemini">Google Gemini</option>
+                          <option value="claude">Anthropic Claude</option>
+                          <option value="openai">OpenAI ChatGPT</option>
+                        </select>
+                      </label>
+
+                      <div className="text-sm text-zinc-400">
+                        <div className="flex items-center justify-between gap-2">
+                          <span>Model</span>
+                          {liveModels.length > 0 ? (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                              <Sparkles size={10} /> {liveModels.length} Live Models
+                            </span>
+                          ) : null}
+                        </div>
+                        {activeProviderConfig ? (
+                          <>
+                            <select
+                              value={isCustomSelected ? "__custom__" : data.settings.ai.model || activeProviderConfig.defaultModel}
+                              onChange={(event) => {
+                                const val = event.target.value;
+                                setAiTestState({ loading: false });
+                                if (val === "__custom__") {
+                                  setCustomAiModelMode(true);
+                                  return;
+                                }
+                                setCustomAiModelMode(false);
+                                onChange((current) => ({
+                                  ...current,
+                                  settings: {
+                                    ...current.settings,
+                                    ai: {
+                                      ...current.settings.ai,
+                                      model: val,
+                                      models: {
+                                        ...(current.settings.ai.models ?? {}),
+                                        ...(isAiProviderId(current.settings.ai.provider)
+                                          ? { [current.settings.ai.provider]: val }
+                                          : {}),
+                                      },
+                                    },
+                                  },
+                                }));
+                              }}
+                              className={formSelectClass}
+                            >
+                              {liveModels.length > 0 ? (
+                                <optgroup label="Model Tersedia di API Key Anda (Live)">
+                                  {liveModels.map((item) => (
+                                    <option key={`live-${item.id}`} value={item.id}>
+                                      {item.label}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              ) : null}
+                              {remainingCurated.length > 0 ? (
+                                <optgroup label={`Daftar Model Kurasi (${activeProviderConfig.shortName})`}>
+                                  {remainingCurated.map((item) => (
+                                    <option key={`curated-${item.id}`} value={item.id}>
+                                      {item.label}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              ) : null}
+                              <option value="__custom__">Custom Model ID...</option>
+                            </select>
+                            {isCustomSelected ? (
+                              <input
+                                value={data.settings.ai.model}
+                                onChange={(event) => {
+                                  const nextVal = event.target.value;
+                                  setAiTestState({ loading: false });
+                                  onChange((current) => ({
+                                    ...current,
+                                    settings: {
+                                      ...current.settings,
+                                      ai: {
+                                        ...current.settings.ai,
+                                        model: nextVal,
+                                        models: {
+                                          ...(current.settings.ai.models ?? {}),
+                                          ...(isAiProviderId(current.settings.ai.provider)
+                                            ? { [current.settings.ai.provider]: nextVal }
+                                            : {}),
+                                        },
+                                      },
+                                    },
+                                  }));
+                                }}
+                                className={formInputClass}
+                                placeholder={`Contoh: ${activeProviderConfig.defaultModel}`}
+                                spellCheck={false}
+                              />
+                            ) : null}
+                          </>
+                        ) : (
+                          <input
+                            value={data.settings.ai.model}
+                            disabled
+                            className={`${formInputClass} opacity-60 cursor-not-allowed`}
+                            placeholder="Pilih provider terlebih dahulu"
+                          />
+                        )}
+                      </div>
+
+                      <div className="text-sm text-zinc-400">
+                        <div className="flex items-center justify-between gap-2">
+                          <span>
+                            API Key ({activeProviderConfig?.shortName ?? "Provider"}){" "}
+                            {data.settings.ai.apiKey === "[SECURE]" ? "(Terenkripsi di Server)" : ""}
+                          </span>
+                          <div className="flex items-center gap-3">
+                            {data.settings.ai.apiKey && isAiProviderId(provider) ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAiTestState({ loading: false });
+                                  onChange((current) => ({
+                                    ...current,
+                                    settings: {
+                                      ...current.settings,
+                                      ai: {
+                                        ...current.settings.ai,
+                                        apiKey: "",
+                                        apiKeys: {
+                                          ...(current.settings.ai.apiKeys ?? {}),
+                                          [provider]: "",
+                                        },
+                                      },
+                                    },
+                                  }));
+                                }}
+                                className="inline-flex items-center gap-1 text-xs text-rose-300 hover:text-rose-200"
+                              >
+                                <Trash2 size={11} /> Hapus Key
+                              </button>
+                            ) : null}
+                            {activeProviderConfig ? (
+                              <a
+                                href={activeProviderConfig.consoleUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-xs font-medium text-amber-300 hover:text-amber-200"
+                              >
+                                Buat / Cek Key <ExternalLink size={11} />
+                              </a>
+                            ) : null}
+                          </div>
+                        </div>
+                        <div className="relative mt-2">
+                          <input
+                            type={showAiKey && data.settings.ai.apiKey !== "[SECURE]" ? "text" : "password"}
+                            value={maskValue(data.settings.ai.apiKey)}
+                            onChange={(event) => {
+                              const nextKey = event.target.value;
+                              setAiTestState({ loading: false });
+                              onChange((current) => ({
+                                ...current,
+                                settings: {
+                                  ...current.settings,
+                                  ai: {
+                                    ...current.settings.ai,
+                                    apiKey: nextKey,
+                                    apiKeys: {
+                                      ...(current.settings.ai.apiKeys ?? {}),
+                                      ...(isAiProviderId(current.settings.ai.provider)
+                                        ? { [current.settings.ai.provider]: nextKey }
+                                        : {}),
+                                    },
+                                  },
+                                },
+                              }));
+                            }}
+                            onFocus={(event) => data.settings.ai.apiKey === "[SECURE]" && event.target.select()}
+                            className={`${formInputClass} mt-0 pr-10 font-mono text-xs`}
+                            placeholder={activeProviderConfig?.keyPlaceholder ?? "Masukkan API key provider"}
+                            spellCheck={false}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowAiKey((prev) => !prev)}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-200"
+                            title={showAiKey ? "Sembunyikan API Key" : "Lihat API Key"}
+                          >
+                            {showAiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/25 p-4">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={testAiConnection}
+                          disabled={aiTestState.loading || provider === "disabled"}
+                          className="primary-button text-xs"
+                        >
+                          {aiTestState.loading ? (
+                            <Loader2 size={14} className="animate-spin" />
+                          ) : (
+                            <RefreshCw size={14} />
+                          )}
+                          {aiTestState.loading ? "Menguji Koneksi API..." : "Test API & Cek Model"}
+                        </button>
+
+                        {aiTestState.message ? (
+                          <span
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                              aiTestState.ok
+                                ? "border-emerald-400/35 bg-emerald-500/10 text-emerald-200"
+                                : "border-rose-400/35 bg-rose-500/10 text-rose-200"
+                            }`}
+                          >
+                            {aiTestState.ok ? (
+                              <CheckCircle2 size={14} className="shrink-0 text-emerald-300" />
+                            ) : (
+                              <AlertCircle size={14} className="shrink-0 text-rose-300" />
+                            )}
+                            <span>{aiTestState.message}</span>
+                          </span>
+                        ) : (
+                          <span className="text-xs text-zinc-500">
+                            Setiap provider menyimpan API key &amp; modelnya masing-masing — pindah provider tanpa input ulang.
+                          </span>
+                        )}
+                      </div>
+
+                      <Link
+                        href="/dss"
+                        className="secondary-button inline-flex items-center gap-1.5 text-xs"
+                      >
+                        Buka AI Quant Lab di DSS <ArrowRight size={13} />
+                      </Link>
+                    </div>
+
+                    <label className="block text-sm text-zinc-400">
+                      Prompt template
+                      <textarea
+                        value={data.settings.ai.promptTemplate}
+                        onChange={(event) =>
+                          onChange((current) => ({
+                            ...current,
+                            settings: { ...current.settings, ai: { ...current.settings.ai, promptTemplate: event.target.value } },
+                          }))
+                        }
+                        className={formInputClass}
+                        rows={4}
+                      />
+                    </label>
+                  </div>
+                );
+              })()}
             </SectionCard>
           ) : null}
 

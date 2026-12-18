@@ -25,6 +25,7 @@ function SettingsContent() {
 
   return (
     <SettingsPage
+      key={initialTab}
       data={data}
       onChange={setData}
       userId={user?.email || user?.uid}

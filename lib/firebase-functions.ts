@@ -6,7 +6,7 @@ import {
 } from "@/lib/firebase-quota-guard";
 import { recordFirestoreUsage } from "@/lib/firebase-usage-tracker";
 
-export type SecureCredentialType = "price_service" | "auto_portfolio" | "ai_service";
+export type SecureCredentialType = "price_service" | "auto_portfolio" | "ai_service" | "news_service";
 
 async function secureCredentialRequest<T>(body: Record<string, unknown>) {
   const action = body.action === "save" ? "write" : "read";

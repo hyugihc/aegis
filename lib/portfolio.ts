@@ -239,6 +239,31 @@ function cleanNestedNumericRecord(raw: unknown): Record<string, Record<string, n
   return out;
 }
 
+export function normalizeQuickNotes(raw: unknown): QuickNote[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const now = new Date().toISOString();
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+    .map((item) => {
+      const text = String(item.text ?? "").trim();
+      const id = String(item.id ?? "").trim() || `note_${crypto.randomUUID()}`;
+      return {
+        id,
+        text,
+        pinned: Boolean(item.pinned),
+        done: Boolean(item.done),
+        createdAt: String(item.createdAt ?? now),
+        updatedAt: String(item.updatedAt ?? item.createdAt ?? now),
+      };
+    })
+    .filter((note) => {
+      if (!note.text || seen.has(note.id)) return false;
+      seen.add(note.id);
+      return true;
+    });
+}
+
 export function normalizeSimulatorSettings(raw: unknown): SimulatorSettings {
   const input = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const customPresetsRaw = Array.isArray(input.customPresets) ? input.customPresets : [];
@@ -315,6 +340,82 @@ export function normalizeSimulatorSettings(raw: unknown): SimulatorSettings {
   };
 }
 
+export type QuickNote = {
+  id: string;
+  text: string;
+  pinned?: boolean;
+  done?: boolean;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type AutoSnapshotFrequency = "weekly" | "biweekly" | "monthly" | "disabled";
+export const DEFAULT_AUTO_SNAPSHOT_FREQUENCY: AutoSnapshotFrequency = "biweekly";
+
+export function normalizeAutoSnapshotFrequency(raw: unknown): AutoSnapshotFrequency {
+  if (raw === "weekly" || raw === "biweekly" || raw === "monthly" || raw === "disabled") {
+    return raw;
+  }
+  return DEFAULT_AUTO_SNAPSHOT_FREQUENCY;
+}
+
+export type DssNewsRegion = "all" | "global" | "id";
+
+export type DssNewsSettings = {
+  region: DssNewsRegion;
+  cacheTtlMinutes: 15 | 30 | 60;
+  enableRss: boolean;
+  customTopics: string[];
+  enabledProviders: {
+    finnhub: boolean;
+    alphaVantage: boolean;
+    marketaux: boolean;
+    gnews: boolean;
+  };
+};
+
+export const DEFAULT_DSS_NEWS_SETTINGS = (): DssNewsSettings => ({
+  region: "all",
+  cacheTtlMinutes: 15,
+  enableRss: true,
+  customTopics: [],
+  enabledProviders: {
+    finnhub: false,
+    alphaVantage: false,
+    marketaux: false,
+    gnews: false,
+  },
+});
+
+export function normalizeDssNewsSettings(raw: unknown): DssNewsSettings {
+  const defaults = DEFAULT_DSS_NEWS_SETTINGS();
+  if (!raw || typeof raw !== "object") return defaults;
+  const obj = raw as Record<string, unknown>;
+  const rawRegion = String(obj.region ?? "");
+  const region: DssNewsRegion = rawRegion === "global" || rawRegion === "id" || rawRegion === "all" ? rawRegion : "all";
+  const rawTtl = Number(obj.cacheTtlMinutes);
+  const cacheTtlMinutes: 15 | 30 | 60 = rawTtl === 30 || rawTtl === 60 ? rawTtl : 15;
+  const customTopics = Array.isArray(obj.customTopics)
+    ? Array.from(new Set(obj.customTopics.map((t) => String(t ?? "").trim()).filter(Boolean))).slice(0, 12)
+    : [];
+  const rawProviders =
+    obj.enabledProviders && typeof obj.enabledProviders === "object"
+      ? (obj.enabledProviders as Record<string, unknown>)
+      : {};
+  return {
+    region,
+    cacheTtlMinutes,
+    enableRss: obj.enableRss === undefined ? true : Boolean(obj.enableRss),
+    customTopics,
+    enabledProviders: {
+      finnhub: Boolean(rawProviders.finnhub),
+      alphaVantage: Boolean(rawProviders.alphaVantage),
+      marketaux: Boolean(rawProviders.marketaux),
+      gnews: Boolean(rawProviders.gnews),
+    },
+  };
+}
+
 export type PortfolioData = {
   profile: {
     displayName: string;
@@ -333,11 +434,22 @@ export type PortfolioData = {
       marketTileSymbols: string[];
     };
     weeklyReminderEnabled: boolean;
+    autoSnapshotFrequency: AutoSnapshotFrequency;
     ai: {
       enabled: boolean;
       provider: "gemini" | "claude" | "openai" | "disabled";
       apiKey: string;
       model: string;
+      apiKeys?: {
+        gemini?: string;
+        claude?: string;
+        openai?: string;
+      };
+      models?: {
+        gemini?: string;
+        claude?: string;
+        openai?: string;
+      };
       promptTemplate: string;
     };
     dss: {
@@ -345,6 +457,7 @@ export type PortfolioData = {
       rebalanceThresholds: Record<string, number>;
       riskWarningThreshold: number;
       rebalanceDimension?: string;
+      news?: DssNewsSettings;
     };
     holdingLabels?: Array<{ id: string; name: string }>;
     mcp?: {
@@ -353,6 +466,7 @@ export type PortfolioData = {
     };
     simulator?: SimulatorSettings;
     holdingsColumnOrder?: string[];
+    quickNotes?: QuickNote[];
   };
   shareTokens: Array<{
     token: string;
@@ -408,11 +522,22 @@ export const emptyPortfolio = (): PortfolioData => ({
       marketTileSymbols: ["VWRA", "PAXG", "BTC"],
     },
     weeklyReminderEnabled: false,
+    autoSnapshotFrequency: DEFAULT_AUTO_SNAPSHOT_FREQUENCY,
     ai: {
       enabled: false,
       provider: "disabled",
       apiKey: "",
-      model: "gemini-2.0-flash",
+      model: "gemini-3.8-flash",
+      apiKeys: {
+        gemini: "",
+        claude: "",
+        openai: "",
+      },
+      models: {
+        gemini: "gemini-3.8-flash",
+        claude: "claude-sonnet-5-5",
+        openai: "gpt-5",
+      },
       promptTemplate:
         "Analisa portofolio ini dalam Bahasa Indonesia. Fokus pada kekuatan, kelemahan, risiko konsentrasi, rebalancing, dan DCA bulan ini.",
     },
@@ -421,6 +546,7 @@ export const emptyPortfolio = (): PortfolioData => ({
       rebalanceThresholds: {},
       riskWarningThreshold: 35,
       rebalanceDimension: "accountCategories",
+      news: DEFAULT_DSS_NEWS_SETTINGS(),
     },
     holdingLabels: [
       { id: "labels", name: "Labels" },
@@ -717,17 +843,38 @@ export function normalizePortfolioData(data: PortfolioData): PortfolioData {
           : defaults.settings.priceServices.marketTileSymbols,
       },
       weeklyReminderEnabled: Boolean(data.settings?.weeklyReminderEnabled ?? defaults.settings.weeklyReminderEnabled),
-      ai: {
-        ...defaults.settings.ai,
-        ...(data.settings?.ai ?? {}),
-        enabled: Boolean(data.settings?.ai?.enabled ?? defaults.settings.ai.enabled),
-        provider: ["gemini", "claude", "openai", "disabled"].includes(String(data.settings?.ai?.provider))
-          ? data.settings!.ai!.provider
-          : defaults.settings.ai.provider,
-        apiKey: String(data.settings?.ai?.apiKey ?? ""),
-        model: String(data.settings?.ai?.model ?? defaults.settings.ai.model),
-        promptTemplate: String(data.settings?.ai?.promptTemplate ?? defaults.settings.ai.promptTemplate),
-      },
+      autoSnapshotFrequency: normalizeAutoSnapshotFrequency(data.settings?.autoSnapshotFrequency),
+      ai: (() => {
+        const rawAi = data.settings?.ai;
+        const provider = ["gemini", "claude", "openai", "disabled"].includes(String(rawAi?.provider))
+          ? rawAi!.provider
+          : defaults.settings.ai.provider;
+        const legacyKey = String(rawAi?.apiKey ?? "");
+        const legacyModel = String(rawAi?.model ?? defaults.settings.ai.model);
+        const apiKeys = {
+          gemini: String(rawAi?.apiKeys?.gemini ?? (provider === "gemini" ? legacyKey : "")),
+          claude: String(rawAi?.apiKeys?.claude ?? (provider === "claude" ? legacyKey : "")),
+          openai: String(rawAi?.apiKeys?.openai ?? (provider === "openai" ? legacyKey : "")),
+        };
+        const models = {
+          gemini: String(rawAi?.models?.gemini || (provider === "gemini" && legacyModel ? legacyModel : "gemini-3.8-flash")),
+          claude: String(rawAi?.models?.claude || (provider === "claude" && legacyModel ? legacyModel : "claude-sonnet-5-5")),
+          openai: String(rawAi?.models?.openai || (provider === "openai" && legacyModel ? legacyModel : "gpt-5")),
+        };
+        const activeApiKey = provider !== "disabled" ? (apiKeys[provider] || legacyKey) : legacyKey;
+        const activeModel = provider !== "disabled" ? (models[provider] || legacyModel) : legacyModel;
+        return {
+          ...defaults.settings.ai,
+          ...(rawAi ?? {}),
+          enabled: Boolean(rawAi?.enabled ?? defaults.settings.ai.enabled),
+          provider,
+          apiKey: activeApiKey,
+          model: activeModel,
+          apiKeys,
+          models,
+          promptTemplate: String(rawAi?.promptTemplate ?? defaults.settings.ai.promptTemplate),
+        };
+      })(),
       dss: {
         ...defaults.settings.dss,
         ...(data.settings?.dss ?? {}),
@@ -735,6 +882,7 @@ export function normalizePortfolioData(data: PortfolioData): PortfolioData {
         rebalanceThresholds: { ...(data.settings?.dss?.rebalanceThresholds ?? {}) },
         riskWarningThreshold: Number(data.settings?.dss?.riskWarningThreshold ?? defaults.settings.dss.riskWarningThreshold),
         rebalanceDimension: String(data.settings?.dss?.rebalanceDimension ?? defaults.settings.dss.rebalanceDimension),
+        news: normalizeDssNewsSettings(data.settings?.dss?.news),
       },
       holdingLabels: Array.isArray(data.settings?.holdingLabels)
         ? data.settings.holdingLabels.map((l) => ({ id: String(l.id), name: String(l.name) }))
@@ -743,6 +891,7 @@ export function normalizePortfolioData(data: PortfolioData): PortfolioData {
       holdingsColumnOrder: Array.isArray(data.settings?.holdingsColumnOrder)
         ? Array.from(new Set(data.settings.holdingsColumnOrder.map(String).map((id) => id.trim()).filter(Boolean)))
         : undefined,
+      quickNotes: normalizeQuickNotes(data.settings?.quickNotes),
     },
     shareTokens: (data.shareTokens ?? []).map((token) => ({
       token: String(token.token ?? ""),
@@ -834,11 +983,16 @@ function clonePortfolioData(data: PortfolioData): PortfolioData {
         ...data.settings.priceServices,
         marketTileSymbols: [...data.settings.priceServices.marketTileSymbols],
       },
-      ai: { ...data.settings.ai },
+      ai: {
+        ...data.settings.ai,
+        ...(data.settings.ai.apiKeys ? { apiKeys: { ...data.settings.ai.apiKeys } } : {}),
+        ...(data.settings.ai.models ? { models: { ...data.settings.ai.models } } : {}),
+      },
       dss: {
         ...data.settings.dss,
         targetAllocations: { ...data.settings.dss.targetAllocations },
         rebalanceThresholds: { ...data.settings.dss.rebalanceThresholds },
+        news: normalizeDssNewsSettings(data.settings.dss.news),
       },
       ...(data.settings.holdingsColumnOrder
         ? { holdingsColumnOrder: [...data.settings.holdingsColumnOrder] }
@@ -1359,7 +1513,63 @@ function addDaysIso(iso: string, days: number) {
   return date.toISOString().slice(0, 10);
 }
 
+function addMonthsClampedIso(anchorIso: string, months: number) {
+  const [yearStr, monthStr, dayStr] = anchorIso.split("-");
+  const year = Number(yearStr);
+  const monthIndex = Number(monthStr) - 1;
+  const day = Number(dayStr);
+  const totalMonths = monthIndex + months;
+  const targetYear = year + Math.floor(totalMonths / 12);
+  const targetMonth = ((totalMonths % 12) + 12) % 12;
+  const lastDayOfTargetMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const targetDay = Math.min(day, lastDayOfTargetMonth);
+  return new Date(Date.UTC(targetYear, targetMonth, targetDay)).toISOString().slice(0, 10);
+}
+
+export function stepAutoSnapshotDate(
+  anchorIso: string,
+  stepIndex: number,
+  frequency: Exclude<AutoSnapshotFrequency, "disabled">,
+) {
+  if (frequency === "weekly") return addDaysIso(anchorIso, 7 * stepIndex);
+  if (frequency === "biweekly") return addDaysIso(anchorIso, 14 * stepIndex);
+  return addMonthsClampedIso(anchorIso, stepIndex);
+}
+
+export function autoSnapshotNoteForFrequency(frequency: Exclude<AutoSnapshotFrequency, "disabled">) {
+  if (frequency === "weekly") return "auto weekly snapshot";
+  if (frequency === "biweekly") return "auto 2-weekly snapshot";
+  return "auto monthly snapshot";
+}
+
+export function getMissingAutoSnapshotDates(
+  data: PortfolioData,
+  frequency: AutoSnapshotFrequency = data.settings.autoSnapshotFrequency,
+  today = new Date().toISOString().slice(0, 10),
+): string[] {
+  if (frequency === "disabled") return [];
+  const sortedSnapshots = [...data.snapshots].sort((a, b) => a.date.localeCompare(b.date));
+  const latestWithLines = [...sortedSnapshots].reverse().find((snapshot) => snapshot.lines.length > 0);
+  if (!latestWithLines) return [];
+
+  const existingDates = new Set(sortedSnapshots.map((snapshot) => snapshot.date));
+  const dates: string[] = [];
+  let stepIndex = 1;
+  let nextDate = stepAutoSnapshotDate(latestWithLines.date, stepIndex, frequency);
+
+  while (nextDate <= today && stepIndex <= 104) {
+    if (!existingDates.has(nextDate)) dates.push(nextDate);
+    stepIndex += 1;
+    nextDate = stepAutoSnapshotDate(latestWithLines.date, stepIndex, frequency);
+  }
+
+  return dates;
+}
+
 export function ensureWeeklySnapshots(data: PortfolioData, today = new Date().toISOString().slice(0, 10)): PortfolioData {
+  const frequency = normalizeAutoSnapshotFrequency(data.settings.autoSnapshotFrequency);
+  if (frequency === "disabled") return data;
+
   const sortedSnapshots = [...data.snapshots].sort((a, b) => a.date.localeCompare(b.date));
   const latestWithLines = [...sortedSnapshots].reverse().find((snapshot) => snapshot.lines.length > 0);
   if (!latestWithLines) return data;
@@ -1367,15 +1577,15 @@ export function ensureWeeklySnapshots(data: PortfolioData, today = new Date().to
   const existingDates = new Set(sortedSnapshots.map((snapshot) => snapshot.date));
   const generated: Snapshot[] = [];
   let baseSnapshot = latestWithLines;
-  let nextDate = addDaysIso(latestWithLines.date, 7);
-  let iterations = 0;
+  let stepIndex = 1;
+  let nextDate = stepAutoSnapshotDate(latestWithLines.date, stepIndex, frequency);
 
-  while (nextDate <= today && iterations < 104) {
+  while (nextDate <= today && stepIndex <= 104) {
     const existing = sortedSnapshots.find((snapshot) => snapshot.date === nextDate) ?? generated.find((snapshot) => snapshot.date === nextDate);
     if (existing) {
       baseSnapshot = existing;
     } else if (!existingDates.has(nextDate)) {
-      const snapshot = buildSnapshotFromHoldings(data, nextDate, "auto weekly snapshot", baseSnapshot);
+      const snapshot = buildSnapshotFromHoldings(data, nextDate, autoSnapshotNoteForFrequency(frequency), baseSnapshot);
       if (snapshot) {
         generated.push(snapshot);
         existingDates.add(nextDate);
@@ -1383,8 +1593,8 @@ export function ensureWeeklySnapshots(data: PortfolioData, today = new Date().to
       }
     }
 
-    nextDate = addDaysIso(nextDate, 7);
-    iterations += 1;
+    stepIndex += 1;
+    nextDate = stepAutoSnapshotDate(latestWithLines.date, stepIndex, frequency);
   }
 
   if (generated.length === 0) return data;

@@ -5,6 +5,7 @@ import { download } from "@/components/aegis/client-utils";
 import {
   exportPortfolioCsv,
   getHoldingLabels,
+  normalizeDssNewsSettings,
   normalizePortfolioData,
   type PortfolioData,
 } from "@/lib/portfolio";
@@ -50,6 +51,7 @@ export function buildFullBackupPayload(
           ai: {
             ...normalized.settings.ai,
             apiKey: "",
+            apiKeys: { gemini: "", claude: "", openai: "" },
           },
           mcp: {
             enabled: normalized.settings.mcp?.enabled ?? true,
@@ -312,6 +314,11 @@ export function mergePortfolioBackup(
     : {
         ...incoming.settings.ai,
         apiKey: incoming.settings.ai.apiKey || current.settings.ai.apiKey,
+        apiKeys: {
+          gemini: incoming.settings.ai.apiKeys?.gemini || current.settings.ai.apiKeys?.gemini || "",
+          claude: incoming.settings.ai.apiKeys?.claude || current.settings.ai.apiKeys?.claude || "",
+          openai: incoming.settings.ai.apiKeys?.openai || current.settings.ai.apiKeys?.openai || "",
+        },
       };
 
   const mergedMcp = incomingIncludesSecrets
@@ -378,6 +385,7 @@ export function mergePortfolioBackup(
           ...current.settings.dss.rebalanceThresholds,
           ...incoming.settings.dss.rebalanceThresholds,
         },
+        news: normalizeDssNewsSettings(incoming.settings.dss.news ?? current.settings.dss.news),
       },
     },
     masters: mergedMasters,

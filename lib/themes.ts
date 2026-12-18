@@ -22,6 +22,8 @@ export type ThemeDefinition = {
 
 export const UNLOCKED_THEMES: AppTheme[] = ["dark", "light", "ember", "dawn"];
 
+export const DEFAULT_THEME: AppTheme = "ember";
+
 export const THEME_DEFINITIONS: ThemeDefinition[] = [
   {
     id: "dark",
@@ -123,7 +125,7 @@ export function getThemeTone(theme: AppTheme): "dark" | "light" {
 }
 
 export function getThemeDefinition(theme: AppTheme): ThemeDefinition {
-  return THEME_BY_ID.get(theme) ?? THEME_DEFINITIONS[0];
+  return THEME_BY_ID.get(theme) ?? THEME_BY_ID.get(DEFAULT_THEME) ?? THEME_DEFINITIONS[0];
 }
 
 export function getThemeFirePhase(theme: AppTheme): FirePhaseKey | null {
